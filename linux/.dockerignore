@@ -1,3 +1,5 @@
 *
 !Dockerfile
 !smoke.sh
+!vm-init.sh
+!vm-smoke.sh
