@@ -61,3 +61,39 @@ COPY --chmod=0755 smoke.sh /usr/local/bin/linux-smoke
 # The Pod's command is "tini -- sleep infinity"; the image starts the same way.
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["sleep", "infinity"]
+
+# These tiers run only inside the platform's Kata VM. In particular, they must
+# never be launched as privileged runc containers on an execution host.
+FROM basic AS systemd
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        systemd systemd-sysv dbus \
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/machine-id /var/lib/dbus/machine-id \
+    && touch /etc/machine-id \
+    && ln -s /etc/machine-id /var/lib/dbus/machine-id
+ENV container=kata
+COPY --chmod=0755 vm-init.sh /usr/local/sbin/mylabskills-vm-init
+COPY --chmod=0755 vm-smoke.sh /usr/local/bin/linux-vm-smoke
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/usr/local/sbin/mylabskills-vm-init"]
+CMD []
+
+FROM systemd AS docker
+# The same pinned Noble packages and signing-key checksum as the reviewed
+# infrastructure Docker installation. No network listener or credentials.
+RUN curl --fail --silent --show-error --location https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc \
+    && echo '1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570  /etc/apt/keyrings/docker.asc' | sha256sum -c - \
+    && printf 'Types: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: noble\nComponents: stable\nArchitectures: %s\nSigned-By: /etc/apt/keyrings/docker.asc\n' "$(dpkg --print-architecture)" > /etc/apt/sources.list.d/docker.sources \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        docker-ce=5:29.8.1-1~ubuntu.24.04~noble \
+        docker-ce-cli=5:29.8.1-1~ubuntu.24.04~noble \
+        containerd.io=2.3.6-1~ubuntu.24.04~noble \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /etc/docker \
+    && printf '%s\n' '{"storage-driver":"vfs"}' > /etc/docker/daemon.json \
+    && systemctl enable docker.service containerd.service
+
+# Keep an unqualified build's historical Linux-basic behavior.
+FROM basic AS default
