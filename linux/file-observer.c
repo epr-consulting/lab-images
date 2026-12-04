@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <linux/openat2.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +53,10 @@ static int same_file(const struct stat *a, const struct stat *b) {
 }
 
 int main(int argc, char **argv) {
+    // The caller must still require exit status zero and enforce its own exec
+    // deadline. Never leave a stale observer running after an abandoned read.
+    if (signal(SIGALRM, SIG_DFL) == SIG_ERR) fail("deadline");
+    alarm(5);
     if (argc < 4 || (strcmp(argv[2], "stat") == 0 ? argc != 4 :
             strcmp(argv[2], "read") != 0 || argc != 5)) {
         fputs("usage: mls-file-observer ROOT stat PATH | ROOT read PATH MAX_BYTES\n", stderr);

@@ -65,8 +65,11 @@ symlinks, inside that anchored root and rejects magic links. `read` first pins
 and checks a regular inode, then reopens that descriptor through the observer's
 own proc filesystem, avoiding a second learner-controlled path lookup. It
 rejects FIFOs, devices and directories before an I/O-capable open. The caller's
-limit must be 1–1,048,576 bytes; changed or oversized files fail without emitting
-partial data. `stat` reports the final symlink itself, with JSON type, octal
+limit must be 1–1,048,576 bytes. Oversized files and observed metadata changes
+are rejected before emitting contents; this is not an atomic filesystem
+snapshot. Every invocation has a five-second process deadline. Callers must
+require exit status zero and discard output after any error or timeout.
+`stat` reports the final symlink itself, with JSON type, octal
 mode and numeric UID/GID. User-name lookup does not consult the observer's
 account database. The process uses its existing permissions; it does not grant
 itself capabilities. Unsupported `openat2` kernels fail closed.
