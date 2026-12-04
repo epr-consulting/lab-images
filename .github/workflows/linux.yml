@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        tier: [basic, systemd, docker]
+        tier: [basic, systemd, docker, observer]
         include:
           - arch: amd64
             runner: ubuntu-24.04
@@ -59,13 +59,21 @@ jobs:
           test "$config" = '["/usr/bin/tini","--"] ["sleep","infinity"] null null ""'
         if: matrix.tier == 'basic'
       - name: Check VM image configuration and contents without privileges
-        if: matrix.tier != 'basic'
+        if: matrix.tier == 'systemd' || matrix.tier == 'docker'
         env:
           TIER: ${{ matrix.tier }}
         run: |
           config=$(docker image inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}} {{json .Config.Volumes}} {{json .Config.ExposedPorts}} {{json .Config.User}} {{json .Config.StopSignal}}' "linux-test:$TIER")
           test "$config" = '["/usr/local/sbin/mylabskills-vm-init"] null null null "" "SIGRTMIN+3"'
           docker run --rm --network none --cap-drop ALL --entrypoint /usr/local/bin/linux-vm-smoke "linux-test:$TIER" contents
+      - name: Check the independent file observer boundary
+        if: matrix.tier == 'observer'
+        run: |
+          config=$(docker image inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}} {{json .Config.Volumes}} {{json .Config.ExposedPorts}} {{json .Config.User}}' linux-test:observer)
+          test "$config" = '["/usr/local/bin/mls-file-observer"] null null null ""'
+          docker run --rm --network none --cap-drop ALL --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=8m \
+            --entrypoint /usr/local/bin/observer-smoke linux-test:observer
       # The Pod's contract: root, Docker's default capabilities (which lack
       # SYS_ADMIN, as the Pod's do) and no network. The runner's Docker does not
       # remap user namespaces and stays as it is: the Pod's hostUsers: false
@@ -117,7 +125,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Assemble tested multi-platform releases
         run: |
-          for tier in basic systemd docker; do
+          for tier in basic systemd docker observer; do
             image="ghcr.io/epr-consulting/lab-linux:$tier-$GITHUB_SHA"
             docker buildx imagetools create --tag "$image" "$image-amd64" "$image-arm64"
             docker buildx imagetools inspect "$image" >> "$GITHUB_STEP_SUMMARY"

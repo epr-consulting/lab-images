@@ -5,13 +5,14 @@ The machine of a Linux basic lab (epr-consulting/lab-images#15): the backend's
 session from this image, and the learner's web terminal execs `bash` in it.
 [lab-control](../control/README.md) is the terminal pod of the other labs; this
 image is the environment itself, so the learner works as root on it. The
-Dockerfile has three tiers. An unqualified build still selects `basic`:
+Dockerfile has four tiers. An unqualified build still selects `basic`:
 
 | Target | Tools |
 | --- | --- |
 | `basic` | bash 5.2 with bash-completion, vim 9.1 (full; `vi` is the same vim) and nano 7.2, less, man-db with the pages of these tools and `manpages`; coreutils, findutils, grep, sed, gawk, diffutils, file, jq; tar, gzip, xz, zip, unzip, rsync; ps, top and friends (procps), killall, fuser, pstree (psmisc), util-linux, e2fsprogs; useradd, usermod, groupadd, chpasswd, chage and passwd (passwd, login), adduser, sudo 1.9; getfacl, setfacl (acl), getfattr, setfattr (attr); cron 3.0, logrotate 3.21; ip, ss (iproute2), ping, dig, nslookup, host (bind9-dnsutils), curl, OpenSSH client; ca-certificates, locales (`C.UTF-8` is the default, `locale-gen` works), tzdata; tini |
 | `systemd` | `basic` plus systemd as PID 1, systemctl and D-Bus; a machine ID generated at boot |
 | `docker` | `systemd` plus pinned Docker CE/CLI 29.8.1 and containerd 2.3.6; Unix socket access only |
+| `observer` | A static bounded file-reader on the pinned platform busybox image; runs outside the learner VM |
 
 The `basic` tier is Ubuntu 24.04 with those packages and nothing else: no systemd, no build
 toolchain, no sshd and no Docker. `dnsutils` is a transitional package, so the
@@ -44,6 +45,48 @@ Real boot and service checks use `linux-vm-smoke runtime` inside a Kata Pod;
 they must also exercise an offline nested container, exec, limits and teardown
 before qualifying the platform environment. They do not use `linux-smoke`,
 whose no-systemd and reduced-capability assertions belong to `basic`.
+
+## Independent file observer
+
+VM root can cover a read-only tool mount. The `observer` tool is intended for
+a separate trusted Pod outside that VM, with only the platform-owned volume
+mounted read-only, a read-only root, no service-account token and no network.
+Its executable never comes from the learner's volume. It contains no expected
+answers, hidden tests or grading rules; it returns bounded file data or metadata.
+
+```
+mls-file-observer ROOT read PATH MAX_BYTES
+mls-file-observer ROOT stat PATH
+```
+
+`ROOT` is selected by the platform from the owned allocation, never by a lab
+author. Linux `openat2` resolves absolute and relative paths, including ordinary
+symlinks, inside that anchored root and rejects magic links. `read` first pins
+and checks a regular inode, then reopens that descriptor through the observer's
+own proc filesystem, avoiding a second learner-controlled path lookup. It
+rejects FIFOs, devices and directories before an I/O-capable open. The caller's
+limit must be 1–1,048,576 bytes. Oversized files and observed metadata changes
+are rejected before emitting contents; this is not an atomic filesystem
+snapshot. Every invocation has a five-second process deadline. Callers must
+require exit status zero and discard output after any error or timeout.
+`stat` reports the final symlink itself, with JSON type, octal
+mode and numeric UID/GID. User-name lookup does not consult the observer's
+account database. The process uses its existing permissions; it does not grant
+itself capabilities. Unsupported `openat2` kernels fail closed.
+
+This is a file-observation primitive, not a complete VM driver. A workspace-only
+volume does not expose the full guest root or live kernel, service or Docker
+state. Real storage quotas, resource accounting, lifecycle and authoritative
+live-state probes remain backend #467/#468 acceptance work. A local-path PVC's
+requested size is not a disk quota.
+
+CI runs `observer-smoke` with all capabilities dropped, no network, a read-only
+root and an 8-MiB temporary filesystem. It checks contained symlinks, outward
+symlinks/traversal, magic links, devices, FIFOs, oversized reads, invalid limits
+and a racing symlink replacement. Local Kata validation additionally mounted an
+owned volume in a learner VM and an independent observer: a guest overmount
+changed the learner's view while the observer still read the original file;
+the bounded reader rejected the guest-created outward symlink and FIFO.
 
 ## Pins
 

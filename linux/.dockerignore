@@ -3,3 +3,5 @@
 !smoke.sh
 !vm-init.sh
 !vm-smoke.sh
+!file-observer.c
+!observer-smoke.sh

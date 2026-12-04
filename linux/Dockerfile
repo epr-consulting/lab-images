@@ -95,5 +95,21 @@ RUN curl --fail --silent --show-error --location https://download.docker.com/lin
     && printf '%s\n' '{"storage-driver":"vfs"}' > /etc/docker/daemon.json \
     && systemctl enable docker.service containerd.service
 
+FROM basic AS observer-build
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY file-observer.c /src/file-observer.c
+RUN gcc -std=c17 -O2 -Wall -Wextra -Werror -Wconversion -Wformat=2 \
+    -fstack-protector-strong -D_FORTIFY_SOURCE=3 -static \
+    /src/file-observer.c -o /mls-file-observer
+
+# This observer runs outside the learner VM, with only the exact owned volume
+# mounted read-only, no service token, and no writable root or network.
+FROM docker.io/library/busybox@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478 AS observer
+COPY --from=observer-build /mls-file-observer /usr/local/bin/mls-file-observer
+COPY --chmod=0755 observer-smoke.sh /usr/local/bin/observer-smoke
+ENTRYPOINT ["/usr/local/bin/mls-file-observer"]
+
 # Keep an unqualified build's historical Linux-basic behavior.
 FROM basic AS default
