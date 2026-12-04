@@ -10,6 +10,12 @@ case "${1:-}" in
         test -x /usr/local/sbin/mylabskills-vm-init
         test ! -s /etc/machine-id
         test "$(readlink /var/lib/dbus/machine-id)" = /etc/machine-id
+        test -s /etc/ld.so.cache
+        test -s /var/lib/systemd/catalog/database
+        for scope in /etc /var; do
+            test -s "$scope/.updated"
+            test ! /usr -nt "$scope/.updated"
+        done
         if command -v dockerd >/dev/null 2>&1; then
             jq -e '. == {"storage-driver":"vfs"}' /etc/docker/daemon.json
             systemctl is-enabled --quiet docker.service

@@ -46,6 +46,22 @@ they must also exercise an offline nested container, exec, limits and teardown
 before qualifying the platform environment. They do not use `linux-smoke`,
 whose no-systemd and reduced-capability assertions belong to `basic`.
 
+## Preparing VM boot caches
+
+The Systemd and Docker targets build the dynamic linker and journal catalogs,
+run systemd-sysusers, then use systemd-update-done to stamp `/etc/.updated` and
+`/var/.updated`. This avoids repeating image-time update work over virtiofs on
+every fresh VM. Normal tmpfiles setup and services still run, and each machine
+ID is generated at runtime. A later `/usr` update can trigger the normal update
+units again ([systemd update stamps](https://www.freedesktop.org/software/systemd/man/261/systemd-update-done.html)).
+
+The contents smoke verifies both caches and current stamps. A local nested Kata
+A/B at 1 CPU/1 GiB observed Docker readiness around 62 seconds before preparation
+and 53 seconds after it; the prepared guest skipped the update units. This is
+an improvement, not the platform's under-30-second native Intel qualification.
+The runtime must wait for required services rather than equating Pod Running
+with a ready Docker daemon.
+
 ## Independent file observer
 
 VM root can cover a read-only tool mount. The `observer` tool is intended for

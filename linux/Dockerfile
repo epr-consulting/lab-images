@@ -64,7 +64,7 @@ CMD ["sleep", "infinity"]
 
 # These tiers run only inside the platform's Kata VM. In particular, they must
 # never be launched as privileged runc containers on an execution host.
-FROM basic AS systemd
+FROM basic AS systemd-base
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         systemd systemd-sysv dbus \
@@ -79,7 +79,16 @@ STOPSIGNAL SIGRTMIN+3
 ENTRYPOINT ["/usr/local/sbin/mylabskills-vm-init"]
 CMD []
 
-FROM systemd AS docker
+# Resolve image-time caches once, while the filesystem is local to the build.
+# Otherwise every fresh VM walks /usr over virtiofs before sysinit can finish.
+# Keep normal boot tmpfiles and all services enabled; stamp only after updating.
+FROM systemd-base AS systemd
+RUN ldconfig \
+    && systemd-sysusers \
+    && journalctl --update-catalog \
+    && /usr/lib/systemd/systemd-update-done
+
+FROM systemd-base AS docker
 # The same pinned Noble packages and signing-key checksum as the reviewed
 # infrastructure Docker installation. No network listener or credentials.
 RUN curl --fail --silent --show-error --location https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc \
@@ -94,6 +103,10 @@ RUN curl --fail --silent --show-error --location https://download.docker.com/lin
     && mkdir -p /etc/docker \
     && printf '%s\n' '{"storage-driver":"vfs"}' > /etc/docker/daemon.json \
     && systemctl enable docker.service containerd.service
+RUN ldconfig \
+    && systemd-sysusers \
+    && journalctl --update-catalog \
+    && /usr/lib/systemd/systemd-update-done
 
 FROM basic AS observer-build
 ARG TARGETARCH
