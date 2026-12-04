@@ -4,4 +4,6 @@
 !vm-init.sh
 !vm-smoke.sh
 !file-observer.c
+!runtime-inventory.c
+!runtime-inventory.h
 !observer-smoke.sh
