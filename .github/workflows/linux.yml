@@ -74,6 +74,9 @@ jobs:
           docker run --rm --network none --cap-drop ALL --read-only \
             --tmpfs /tmp:rw,noexec,nosuid,nodev,size=8m \
             --entrypoint /usr/local/bin/observer-smoke linux-test:observer
+      - name: Check owned bundle and CRI inventory parsing
+        if: matrix.tier == 'observer'
+        run: bash linux/bundle-smoke.sh linux-test:observer
       # The Pod's contract: root, Docker's default capabilities (which lack
       # SYS_ADMIN, as the Pod's do) and no network. The runner's Docker does not
       # remap user namespaces and stays as it is: the Pod's hostUsers: false

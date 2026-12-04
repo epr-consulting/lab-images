@@ -49,15 +49,58 @@ whose no-systemd and reduced-capability assertions belong to `basic`.
 ## Independent file observer
 
 VM root can cover a read-only tool mount. The `observer` tool is intended for
-a separate trusted Pod outside that VM, with only the platform-owned volume
-mounted read-only, a read-only root, no service-account token and no network.
+a separate trusted Pod outside that VM, with a read-only root, no service-account
+token and no network. The platform binds only the fixed containerd CRI socket
+at `/runtime.sock` and the actual Kata shim's `/proc/PID` directory at `/machine`,
+both read-only. The container bundle is reached through
+`/machine/root/run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io/CID`.
+This uses the shim's mount namespace: the same bundle path in the host's own
+namespace can have an empty `rootfs`, and directly binding the foreign mount
+can fail. The hostPath is restricted to that process directory, but its `root`
+link exposes the shim's filesystem view; it is a privileged observation boundary.
+
+The real process-directory observation requires `SYS_PTRACE`,
+`DAC_READ_SEARCH` and an unconfined AppArmor profile on the observer outside the
+learner VM. These are operator-owned settings, not learner capabilities.
+Pod/image/Node placement and exec admission must permit only the exact owned
+resources and typed observer commands. The worker must not gain a general
+shell, generic `ROOT` mode or arbitrary host-path access through this Pod.
+A read-only bind of
+the CRI socket does **not** make its RPCs read-only: the immutable binary and
+the exec/Pod boundary are critical. No general CRI forwarding is provided.
+
 Its executable never comes from the learner's volume. It contains no expected
 answers, hidden tests or grading rules; it returns bounded file data or metadata.
 
 ```
 mls-file-observer ROOT read PATH MAX_BYTES
 mls-file-observer ROOT stat PATH
+mls-file-observer ROOT stat-follow PATH
+mls-file-observer --inspect CID NAMESPACE POD UID
+mls-file-observer --machine CID PID NAMESPACE POD UID read PATH MAX_BYTES
+mls-file-observer --machine CID PID NAMESPACE POD UID stat-follow PATH
+mls-file-observer --inventory NAMESPACE POD UID
 ```
+
+`--inspect` verifies the exact container ID, Pod namespace/name/UID, running
+machine container, Kata runtime type, bounded positive PID and sandbox ID. It
+prints only `pid` and `sandbox_id`. `--machine` rechecks the current CRI identity
+and PID before reading that machine's owned bundle and saved root. The bundle's
+own Pod annotations and sandbox ID must agree. Namespace/name/UID values come
+from the fenced allocation and observed Pod, never from a learner request.
+
+`--inventory` independently lists all sandbox and container states, including
+NOTREADY sandboxes created before a machine CID and EXITED/init containers.
+Every record matching the exact Pod identity counts as present; malformed or
+incomplete inventory is an error, never evidence of absence. Absence is used
+only after fenced, non-forced API teardown; the two CRI lists are not an atomic
+snapshot. The component does not stop/delete runtime objects.
+
+The subprocess is fixed: pinned crictl 1.35.0, only `inspect -o json CID`,
+`pods -o json` or `ps -a -o json`, the fixed Unix endpoint and a two-second RPC
+timeout. Its environment is replaced, stderr is suppressed, stdout is capped
+at 1 MiB and JSON depth at 32. A child is killed when its parent dies. Neither
+unrelated runtime metadata nor credentials are returned.
 
 `ROOT` is selected by the platform from the owned allocation, never by a lab
 author. Linux `openat2` resolves absolute and relative paths, including ordinary
@@ -69,21 +112,41 @@ limit must be 1–1,048,576 bytes. Oversized files and observed metadata changes
 are rejected before emitting contents; this is not an atomic filesystem
 snapshot. Every invocation has a five-second process deadline. Callers must
 require exit status zero and discard output after any error or timeout.
-`stat` reports the final symlink itself, with JSON type, octal
-mode and numeric UID/GID. User-name lookup does not consult the observer's
+`stat` reports the final symlink itself; `stat-follow` follows a contained link.
+Both return JSON type, octal mode and numeric UID/GID. User-name lookup does not consult the observer's
 account database. The process uses its existing permissions; it does not grant
 itself capabilities. Unsupported `openat2` kernels fail closed.
 
-This is a file-observation primitive, not a complete VM driver. A workspace-only
-volume does not expose the full guest root or live kernel, service or Docker
-state. Real storage quotas, resource accounting, lifecycle and authoritative
-live-state probes remain backend #467/#468 acceptance work. A local-path PVC's
-requested size is not a disk quota.
+Machine observations explicitly read the saved root filesystem, not the live
+guest mount view. Known volatile paths (`/proc`, `/sys`, `/dev`, `/run` and
+generated host/resolver files) and declared OCI mount destinations are refused,
+including normalized trailing slashes and image symlink aliases. Guest-created
+mounts, live kernel state, services and Docker state are not observed by a disk
+check. This primitive does not qualify the complete VM driver, resource guards
+or recovery, and a local-path PVC request is not a disk quota.
+
+| Command | Exit status |
+| --- | --- |
+| Successful inspect/read/stat | `0` |
+| Missing/inaccessible target path lookup | `2`, no file contents |
+| File exceeds the byte limit | `3`, no file contents |
+| Inventory proves no matching records | `0`, no output |
+| Inventory finds matching records | `2`, no output |
+| Runtime/ownership/protocol failure | `1`; retain booking when checking cleanup |
+| Invalid command shape/arity | `64` |
+
+A signal, deadline or transport failure is unavailable, never a successful file
+observation or cleanup proof. Discard any output unless the command's expected
+success status is confirmed; inventory's `2` means present, not missing.
 
 CI runs `observer-smoke` with all capabilities dropped, no network, a read-only
 root and an 8-MiB temporary filesystem. It checks contained symlinks, outward
 symlinks/traversal, magic links, devices, FIFOs, oversized reads, invalid limits
-and a racing symlink replacement. Local Kata validation additionally mounted an
+and a racing symlink replacement. `bundle-smoke.sh` separately tests typed CRI
+parsing, identities, saved-root mount exclusions and all-state inventory using
+mocked crictl and a synthetic process-root tree, without network or capabilities.
+Those tests do **not** establish real CRI or Kata qualification.
+Local Kata validation additionally mounted an
 owned volume in a learner VM and an independent observer: a guest overmount
 changed the learner's view while the observer still read the original file;
 the bounded reader rejected the guest-created outward symlink and FIFO.

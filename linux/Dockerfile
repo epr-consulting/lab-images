@@ -96,18 +96,29 @@ RUN curl --fail --silent --show-error --location https://download.docker.com/lin
     && systemctl enable docker.service containerd.service
 
 FROM basic AS observer-build
+ARG TARGETARCH
 RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev libjson-c-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY file-observer.c /src/file-observer.c
+COPY runtime-inventory.c runtime-inventory.h /src/
 RUN gcc -std=c17 -O2 -Wall -Wextra -Werror -Wconversion -Wformat=2 \
     -fstack-protector-strong -D_FORTIFY_SOURCE=3 -static \
-    /src/file-observer.c -o /mls-file-observer
+    /src/file-observer.c /src/runtime-inventory.c -ljson-c -lm -o /mls-file-observer
+RUN case "$TARGETARCH" in \
+        amd64) checksum=2e141e5b22cb189c40365a11807d69b76b9b3caced89fac2f4ec879408ce2177 ;; \
+        arm64) checksum=519071de89b64c43e2a1661bb5489c6c3fd5e9e5fcef75e50e542b0c891f1118 ;; \
+        *) exit 1 ;; \
+    esac \
+    && curl --fail --silent --show-error --location "https://github.com/kubernetes-sigs/cri-tools/releases/download/v1.35.0/crictl-v1.35.0-linux-$TARGETARCH.tar.gz" -o /tmp/crictl.tar.gz \
+    && echo "$checksum  /tmp/crictl.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/crictl.tar.gz -C / crictl
 
 # This observer runs outside the learner VM, with only the exact owned volume
 # mounted read-only, no service token, and no writable root or network.
 FROM docker.io/library/busybox@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478 AS observer
 COPY --from=observer-build /mls-file-observer /usr/local/bin/mls-file-observer
+COPY --from=observer-build /crictl /usr/local/bin/crictl
 COPY --chmod=0755 observer-smoke.sh /usr/local/bin/observer-smoke
 ENTRYPOINT ["/usr/local/bin/mls-file-observer"]
 
