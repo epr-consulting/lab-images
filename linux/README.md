@@ -31,7 +31,12 @@ start these tiers as privileged runc containers on a shared host or CI runner.
 systemd, so Kata can attach exec sessions, and creates `/dev/kmsg` inside the
 VM when absent. It fails if the VM lacks the necessary delegation. Each boot
 generates its own machine ID. No service account token, host directories,
-credentials or grading logic belong in the machine.
+credentials or grading logic belong in the machine. The one exception is a
+static BusyBox in `/usr/lib/mylabskills/tools` (with a link per applet), which
+backend #468's live checks read `/proc`, `/sys` and systemd's files with. It
+holds no grading logic, and a root learner could replace it: the product
+accepts that risk for live state only, which no observer outside the VM can
+see. Disk checks still use the independent observer.
 
 Docker uses `vfs` on its writable root: nested overlayfs cannot use virtio-fs
 as an upper directory. This avoids an unbooked memory-backed Docker store;

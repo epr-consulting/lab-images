@@ -75,6 +75,15 @@ RUN apt-get update \
 ENV container=kata
 COPY --chmod=0755 vm-init.sh /usr/local/sbin/mylabskills-vm-init
 COPY --chmod=0755 vm-smoke.sh /usr/local/bin/linux-vm-smoke
+# Live checks (systemd units, kernel settings, AppArmor, ports; backend #468)
+# read /proc, /sys and systemd's files with this static BusyBox, never with the
+# learner's coreutils. The learner is root here and could still replace it: the
+# product accepts that for live state, which nothing outside the VM can see.
+COPY --from=docker.io/library/busybox@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478 /bin/busybox /usr/lib/mylabskills/tools/busybox
+RUN cd /usr/lib/mylabskills/tools \
+    && for applet in $(./busybox --list); do [ "$applet" = busybox ] || ln -s busybox "$applet"; done \
+    && ./head -c 1 /proc/self/status >/dev/null \
+    && ./find /etc -mindepth 1 -maxdepth 1 -path '/etc/*' >/dev/null
 STOPSIGNAL SIGRTMIN+3
 ENTRYPOINT ["/usr/local/sbin/mylabskills-vm-init"]
 CMD []
