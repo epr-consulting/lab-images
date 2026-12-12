@@ -17,7 +17,7 @@ ARG VCLUSTER_SOURCE_COMMIT=5d9d4284012e635f433edc8ea442799ca868d674
 ARG VCLUSTER_SOURCE_SHA256=115b12724f7e68900903272b2e99757d981571242d5ed499902abfabec1ded86
 ARG VCLUSTER_CHART_SHA256=0e3e1df3802a1199653930cfadcf52ba309ea7d5282a1a8541452bea8a9cf707
 ARG CLI_X_NET_VERSION=v0.62.0
-ARG CLI_COMPRESS_VERSION=v1.18.7
+ARG CLI_COMPRESS_VERSION=v1.20.2
 ARG CLI_GO_JOSE_VERSION=v4.1.6
 WORKDIR /src
 RUN test "$TARGETOS" = "linux" && \
@@ -53,16 +53,23 @@ RUN test "$CLI_X_NET_VERSION" = "v0.62.0" && \
       cp -a "$(go env GOMODCACHE)/$module@$3" "vendor/$module" && \
       test "$(go list -mod=vendor -m "$module")" = "$module $3" || exit 1; \
     done
-# Patch the vendored compression module the same way (CVE-2026-63209).
-# v1.18.7 has no dependencies and keeps v1.18.5's Go floor, so the vendored
-# graph and the `## explicit; go 1.24` marker stay valid.
-RUN test "$CLI_COMPRESS_VERSION" = "v1.18.7" && \
+# Patch the vendored compression module the same way (CVE-2026-63209,
+# CVE-2026-116591). v1.20.2 has no dependencies; its Go floor is 1.25, which
+# the vendored `## explicit` marker records (the build uses a newer Go). It
+# adds internal packages, so its vendored package list is rewritten from the
+# module's own directories.
+RUN test "$CLI_COMPRESS_VERSION" = "v1.20.2" && \
     test "$(go list -mod=vendor -m github.com/klauspost/compress)" = "github.com/klauspost/compress v1.18.5" && \
     (cd /tmp && GOWORK=off go mod download "github.com/klauspost/compress@${CLI_COMPRESS_VERSION}") && \
     go mod edit "-require=github.com/klauspost/compress@${CLI_COMPRESS_VERSION}" && \
     sed -i "s|# github.com/klauspost/compress v1.18.5|# github.com/klauspost/compress ${CLI_COMPRESS_VERSION}|" vendor/modules.txt && \
+    sed -i "/^# github.com\/klauspost\/compress ${CLI_COMPRESS_VERSION}\$/{n;s|^## explicit; go 1\.[0-9]*\$|## explicit; go 1.25|}" vendor/modules.txt && \
     rm -rf vendor/github.com/klauspost/compress && \
     cp -a "$(go env GOMODCACHE)/github.com/klauspost/compress@${CLI_COMPRESS_VERSION}" vendor/github.com/klauspost/compress && \
+    chmod -R u+w vendor/github.com/klauspost/compress && \
+    (cd vendor/github.com/klauspost/compress && find . -name '*.go' ! -name '*_test.go' ! -path '*/testdata/*' ! -path '*/_*' -exec dirname {} \; | sort -u | sed 's|^\.|github.com/klauspost/compress|') > /tmp/compress-packages && \
+    awk -v list=/tmp/compress-packages 'skip && /^# /{skip=0} skip{next} {print} /^## explicit/ && prev ~ /^# github.com\/klauspost\/compress /{while ((getline line < list) > 0) print line; skip=1} {prev=$0}' vendor/modules.txt > /tmp/modules.txt && \
+    mv /tmp/modules.txt vendor/modules.txt && \
     test "$(go list -mod=vendor -m github.com/klauspost/compress)" = "github.com/klauspost/compress ${CLI_COMPRESS_VERSION}"
 # Patch the vendored JOSE module the same way (CVE-2026-116587: a denial of
 # service through crafted RSA parameters in a JWK). v4.1.6 has no dependencies
@@ -80,8 +87,8 @@ RUN --network=none CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
       -ldflags "-s -w -X main.version=${VCLUSTER_VERSION} -X github.com/loft-sh/vcluster/pkg/telemetry.SyncerVersion=${VCLUSTER_VERSION}" \
       -o /usr/local/bin/vcluster ./cmd/vclusterctl && \
     case "$TARGETARCH" in \
-      amd64) VCLUSTER_BINARY_SHA256=37556b9a3cc1e93c2a8fb6341d829c43d9bb835ee79d2234c5ba8f9e44462df5 ;; \
-      arm64) VCLUSTER_BINARY_SHA256=1c3e24f9ecf9e0f1fa1903bd97ef5345be746d0823643a0e2a3411b8ec78be30 ;; \
+      amd64) VCLUSTER_BINARY_SHA256=361b9e2991576434d9479e7fbaf38ddb70d0d577126e1d12d81bdd8afbe8cd27 ;; \
+      arm64) VCLUSTER_BINARY_SHA256=2b43509fcb915328c4a654abb30478f6c57513c7528da60c76f00bb6ba9f99bb ;; \
     esac && \
     echo "$VCLUSTER_BINARY_SHA256  /usr/local/bin/vcluster" | sha256sum -c -
 
