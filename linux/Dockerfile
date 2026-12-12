@@ -138,7 +138,7 @@ RUN case "$TARGETARCH" in \
 
 # This observer runs outside the learner VM, with only the exact owned volume
 # mounted read-only, no service token, and no writable root or network.
-FROM docker.io/library/busybox@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478 AS observer
+FROM docker.io/library/busybox@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4 AS observer
 COPY --from=observer-build /mls-file-observer /usr/local/bin/mls-file-observer
 COPY --from=observer-build /crictl /usr/local/bin/crictl
 COPY --chmod=0755 observer-smoke.sh /usr/local/bin/observer-smoke
