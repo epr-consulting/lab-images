@@ -6,10 +6,10 @@ set -eu
 dir=${1:?Pass the directory holding the extracted vcluster and helm}
 case $(uname -m) in
   x86_64)
-    vcluster=37556b9a3cc1e93c2a8fb6341d829c43d9bb835ee79d2234c5ba8f9e44462df5
+    vcluster=361b9e2991576434d9479e7fbaf38ddb70d0d577126e1d12d81bdd8afbe8cd27
     helm=7742eaa4836c89a420b481002b45567005b2de76fbd318b5c0bed8ddb67a9c92 ;;
   aarch64|arm64)
-    vcluster=1c3e24f9ecf9e0f1fa1903bd97ef5345be746d0823643a0e2a3411b8ec78be30
+    vcluster=2b43509fcb915328c4a654abb30478f6c57513c7528da60c76f00bb6ba9f99bb
     helm=6b40fff48a685c0eddfd2031dd5d15fcf7735d72b9904d9224bc290fd2e33364 ;;
   *) echo 'Unsupported architecture' >&2; exit 1 ;;
 esac
