@@ -11,7 +11,7 @@ Dockerfile has four tiers. An unqualified build still selects `basic`:
 | --- | --- |
 | `basic` | bash 5.2 with bash-completion, vim 9.1 (full; `vi` is the same vim) and nano 7.2, less, man-db with the pages of these tools and `manpages`; coreutils, findutils, grep, sed, gawk, diffutils, file, jq; tar, gzip, xz, zip, unzip, rsync; ps, top and friends (procps), killall, fuser, pstree (psmisc), util-linux, e2fsprogs; useradd, usermod, groupadd, chpasswd, chage and passwd (passwd, login), adduser, sudo 1.9; getfacl, setfacl (acl), getfattr, setfattr (attr); cron 3.0, logrotate 3.21; ip, ss (iproute2), ping, dig, nslookup, host (bind9-dnsutils), curl, OpenSSH client; ca-certificates, locales (`C.UTF-8` is the default, `locale-gen` works), tzdata; tini |
 | `systemd` | `basic` plus systemd as PID 1, systemctl and D-Bus; a machine ID generated at boot |
-| `docker` | `systemd` plus pinned Docker CE/CLI 29.8.1 and containerd 2.3.6; Unix socket access only |
+| `docker` | `systemd` plus pinned Docker CE/CLI 29.8.1, containerd 2.3.6 and the Buildx 0.39.1 and Compose 5.8.1 CLI plugins; Unix socket access only |
 | `observer` | A static bounded file-reader on the pinned platform busybox image; runs outside the learner VM |
 
 The `basic` tier is Ubuntu 24.04 with those packages and nothing else: no systemd, no build

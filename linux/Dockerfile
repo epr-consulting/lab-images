@@ -108,6 +108,8 @@ RUN curl --fail --silent --show-error --location https://download.docker.com/lin
         docker-ce=5:29.8.1-1~ubuntu.24.04~noble \
         docker-ce-cli=5:29.8.1-1~ubuntu.24.04~noble \
         containerd.io=2.3.6-1~ubuntu.24.04~noble \
+        docker-buildx-plugin=0.39.1-1~ubuntu.24.04~noble \
+        docker-compose-plugin=5.8.1-1~ubuntu.24.04~noble \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /etc/docker \
     && printf '%s\n' '{"storage-driver":"vfs"}' > /etc/docker/daemon.json \
