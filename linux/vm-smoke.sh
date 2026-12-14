@@ -21,6 +21,8 @@ case "${1:-}" in
             systemctl is-enabled --quiet docker.service
             systemctl is-enabled --quiet containerd.service
             dockerd --version
+            docker buildx version
+            docker compose version
         fi
         ;;
     runtime)
