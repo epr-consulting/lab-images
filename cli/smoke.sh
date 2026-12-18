@@ -6,11 +6,11 @@ set -eu
 dir=${1:?Pass the directory holding the extracted vcluster and helm}
 case $(uname -m) in
   x86_64)
-    vcluster=361b9e2991576434d9479e7fbaf38ddb70d0d577126e1d12d81bdd8afbe8cd27
-    helm=7742eaa4836c89a420b481002b45567005b2de76fbd318b5c0bed8ddb67a9c92 ;;
+    vcluster=7d1a5402fbe349762d7eb628e46b291358dc596d4f8438fd0a177c4a3a2069d3
+    helm=08026bda4abf177bb15b35828cadc47b7801483b8459d76f5181f6128cfbb213 ;;
   aarch64|arm64)
-    vcluster=2b43509fcb915328c4a654abb30478f6c57513c7528da60c76f00bb6ba9f99bb
-    helm=6b40fff48a685c0eddfd2031dd5d15fcf7735d72b9904d9224bc290fd2e33364 ;;
+    vcluster=439f011fcac4281be423c15c07dc30f56dbbc1e74571f026a4bcd0b4b58cacc6
+    helm=d2a0a5e3b25c03823bd93ab024ba8cac42b90673fb25fac796c212062cbcd262 ;;
   *) echo 'Unsupported architecture' >&2; exit 1 ;;
 esac
 echo "$vcluster  $dir/vcluster" | sha256sum -c -
