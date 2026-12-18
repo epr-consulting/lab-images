@@ -1,0 +1,132 @@
+# lab-kubernetes-node
+
+The machine of a Kubernetes practice lab (CKA and CKS style): one Pod per
+session that runs a complete single-node cluster of its own, which the learner
+administers as root. Like [lab-linux](../linux/README.md), the image is the
+environment itself. Tools only: no lab content, question, solution or grading
+logic goes into it; the platform delivers those at run time.
+
+The image runs only as an **unprivileged Pod under the Sysbox runtime**
+(`runtime_class sysbox-runc`, `hostUsers: false`). Root in the Pod is not root on
+the host, the kernel is the host's, and the Pod has no AppArmor and loads no
+kernel modules. Never start it as a privileged runc container on a shared host or CI
+runner. It needs no volume, no port and no service account token
+(`automountServiceAccountToken: false`), and the image carries none.
+
+## Contents
+
+Pinned in [`versions.env`](versions.env), [`pins.sha256`](pins.sha256) and
+[`images.lock`](images.lock). Each Kubernetes and etcd pin is a release at least
+14 days old.
+
+| What | Version | Where |
+| --- | --- | --- |
+| Base | Ubuntu 24.04.5 LTS (the digest of lab-linux), systemd 255 as PID 1 | `ENTRYPOINT ["/sbin/init"]` |
+| containerd, runc | containerd.io 2.3.6 (the docker tier's), overlayfs snapshotter, `SystemdCgroup = true` | `/etc/containerd/config.toml` |
+| kubeadm, kubelet, kubectl | v1.35.11 (the cluster's version) | `/usr/bin` |
+| etcdctl, etcdutl | v3.6.6, the etcd that kubeadm v1.35.11 deploys (`registry.k8s.io/etcd:3.6.6-0`) | `/usr/local/bin` |
+| crictl | v1.35.0 (the lab-linux observer's), configured for containerd | `/usr/local/bin`, `/etc/crictl.yaml` |
+| CNI plugins | v1.10.0 | `/opt/cni/bin` |
+| Pod network | flannel v0.28.11, bundled manifest with the `host-gw` backend, pod CIDR `10.244.0.0/16` | `/opt/cni/manifests/kube-flannel.yml` |
+| Tools | jq, vim, curl, openssl, iptables, conntrack, socat, ip, ping, nc; kubectl completion and the `k` alias | |
+| Upgrade target | v1.36.7 kubeadm, kubelet, kubectl, with etcdctl and etcdutl v3.6.8 | `/opt/upgrade/v1.36.7/` (staged, not installed) |
+
+Every downloaded file is checked against `pins.sha256` and every container image is
+copied by the digest of its multi-architecture index in `images.lock`, by
+[`download.sh`](download.sh), natively on AMD64 and ARM64. A moved upstream file or
+tag fails the build.
+
+### The images are baked in
+
+The lab network denies everything, so a Pod has no registry and no DNS. The image
+holds the images of both versions as tarballs, one `docker-archive` per image, in
+`/opt/images/`:
+
+- `current/`: what `kubeadm config images list` names for v1.35.11 (kube-apiserver,
+  kube-controller-manager, kube-scheduler, kube-proxy, coredns, pause, etcd);
+- `upgrade/`: the same list for v1.36.7;
+- `cni/`: flannel and its CNI plugin.
+
+`mls-cluster-init` imports them into containerd's `k8s.io` namespace at first boot
+(rather than baking containerd's own store, which Sysbox's volume for
+`/var/lib/containerd` hides). The smoke test checks that the tarballs are exactly
+kubeadm's lists, so a version bump that forgets an image fails CI.
+
+### Size
+
+About 2.0 GB uncompressed: the image tarballs are 0.98 GB, the staged upgrade
+0.22 GB and the CNI plugins and manifest 0.13 GB. The first boot unpacks the images
+into containerd, which takes another 1.8 GB of ephemeral storage in
+`/var/lib/containerd`; a session needs that headroom. Importing took 20 seconds on a
+plain Docker host (a measurement outside Sysbox, which has not been repeated under it).
+
+## The readiness contract
+
+| | |
+| --- | --- |
+| First-boot service | `mls-cluster-init.service`, a `Type=oneshot` with `RemainAfterExit`, enabled; it is **active once the node is Ready** |
+| Wait script | `/usr/local/bin/mls-wait-cluster [seconds]`: blocks until every node is Ready (default 300 s, or `$MLS_WAIT_TIMEOUT`); exit 0 ready, 1 timed out, 2 bad usage |
+| Kubeconfig | `/root/.kube/config` (mode 0600; a copy of `/etc/kubernetes/admin.conf`); written by the service, absent before it |
+| Upgrade staging | `/opt/upgrade/v1.36.7/{kubeadm,kubelet,kubectl,etcdctl,etcdutl}` |
+| Cluster | one control-plane node, with the control-plane taint removed so that workloads run; Kubernetes v1.35.11; pods `10.244.0.0/16`, services `10.96.0.0/12`; state in `/var/lib/mls` |
+
+A lab's setup script runs `mls-wait-cluster` (or
+`systemctl is-active mls-cluster-init`) before it uses the cluster.
+
+`mls-cluster-init` is idempotent. A finished initialisation exits at once on
+later boots and restarts of the unit; a failed one resumes (an interrupted
+`kubeadm init` is reset and repeated), and systemd repeats a failed unit up to four
+times an hour. Initialisation needs no network. The kubeadm configuration it
+writes (`/var/lib/mls/kubeadm-init.yaml`) enables `KubeletInUserNamespace`, turns
+the kubelet's swap check off, leaves kube-proxy's conntrack settings alone and
+ignores the preflight checks of a real machine that the Pod cannot satisfy (swap,
+system verification, `br_netfilter`).
+
+### What the learner upgrades
+
+The image installs v1.35.11 and stages v1.36.7. A lab that practices the upgrade
+has the learner follow the kubeadm procedure: copy the binaries from
+`/opt/upgrade/v1.36.7/` over `/usr/bin`, `kubeadm upgrade plan` and
+`kubeadm upgrade apply v1.36.7`, restart the kubelet. Its images are already in
+containerd. The staged directory is not on the `PATH` and not a lab.
+
+## The pod network does not enforce NetworkPolicy
+
+flannel connects the pods and masquerades their traffic, but it does not implement
+`NetworkPolicy`: a policy is accepted and then ignored. Labs that practice
+network policies need a CNI that enforces them (Calico or Cilium, with their own
+images, manifest and Sysbox qualification); that is not part of this image.
+
+## Tests
+
+CI builds and checks the image on native AMD64 and ARM64. Pull requests build
+only; pushes to `main` publish `ghcr.io/epr-consulting/lab-kubernetes-node:<full-commit-sha>`.
+Deployments pin the published manifest digest.
+
+```sh
+docker buildx build --build-context shell=control --load -t kubernetes-node-test kubernetes-node
+docker run --rm --network none --cap-drop ALL --entrypoint /usr/local/bin/kubernetes-node-smoke kubernetes-node-test contents
+```
+
+`kubernetes-node-smoke contents` needs no privilege and no network. It checks the
+base, the versions of every binary, the staged upgrade, the etcd version against what
+kubeadm deploys, the baked images against `kubeadm config images list` of both
+versions, the containerd settings with `containerd config dump`, the unit files with
+`systemd-analyze verify`, that nothing carries cluster state or a token, and
+`mls-wait-cluster` against a stub `kubectl` (Ready, not Ready, no nodes, no
+kubeconfig, bad argument).
+
+`kubernetes-node-smoke runtime` and `kubernetes-node-smoke upgrade` check the
+running node and the whole upgrade, and need a Sysbox Pod (`hostUsers: false`);
+the second changes the cluster, so it needs a Pod you throw away. CI cannot run
+Sysbox, so **neither has run in CI**: the first boot, the nested kubelet and
+containerd in the user namespace, flannel and the upgrade are qualified on a Sysbox
+node, not here.
+
+## Moving the versions
+
+Change `versions.env`, then `pins.sha256` (the checksums dl.k8s.io publishes beside
+each Kubernetes binary, GitHub's for the others) and `images.lock` (the index
+digests of `kubeadm config images list --kubernetes-version <version>`) together;
+the smoke test fails if they disagree. The pause image of `versions.env` is the one
+kubeadm lists for the cluster's version.

@@ -1,0 +1,24 @@
+# Container images baked into /opt/images/<group> as tarballs, pinned by the digest
+# of their multi-architecture index: "<reference> <index digest> <group>". download.sh
+# copies the platform's image of each index. The Kubernetes lines are exactly
+# the output of `kubeadm config images list --kubernetes-version <version>`;
+# the flannel lines are the images of the pinned kube-flannel manifest.
+# Current version, which `kubeadm init` uses:
+registry.k8s.io/kube-apiserver:v1.35.11 sha256:5b67a2a63ade27ca775f900af63ac3a69ac67c165df6bda818ef8e55b121fdda current
+registry.k8s.io/kube-controller-manager:v1.35.11 sha256:e75df09addc04427924331d9c02a2a4a1e720ecb7a0fbca097ced8b20d1f6976 current
+registry.k8s.io/kube-scheduler:v1.35.11 sha256:76a9f62f0dd3b1ba56161a52e95d0fd360a67a3f143231e007292e53c9495550 current
+registry.k8s.io/kube-proxy:v1.35.11 sha256:794c7cad637b4c9dc882ae1b74b0c5dd2a73149fcc3a4aa8abeea56090644648 current
+registry.k8s.io/coredns/coredns:v1.13.1 sha256:9b9128672209474da07c91439bf15ed704ae05ad918dd6454e5b6ae14e35fee6 current
+registry.k8s.io/pause:3.10.1 sha256:278fb9dbcca9518083ad1e11276933a2e96f23de604a3a08cc3c80002767d24c current
+registry.k8s.io/etcd:3.6.6-0 sha256:60a30b5d81b2217555e2cfb9537f655b7ba97220b99c39ee2e162a7127225890 current
+# Upgrade target, which `kubeadm upgrade apply` uses:
+registry.k8s.io/kube-apiserver:v1.36.7 sha256:159ce7303f983e007c3b34bba0ffba1ab9d021c85a332e8b05e5e096763dec36 upgrade
+registry.k8s.io/kube-controller-manager:v1.36.7 sha256:409b8bf1183ff6e8728faf3519c7d7e6932011c14d18e20bab50ca498281285d upgrade
+registry.k8s.io/kube-scheduler:v1.36.7 sha256:6e673468ba00e468722553edea8982751939460da83fba9f926a593ec4b2924c upgrade
+registry.k8s.io/kube-proxy:v1.36.7 sha256:b96a60ec0ba3e6b2526fb648d5dd4d51ca094b7a785f77b1e32f87938cbae234 upgrade
+registry.k8s.io/coredns/coredns:v1.14.2 sha256:e7e6440cfd1e919280958f5b5a6ab2b184d385bba774c12ad2a9e1e4183f90d9 upgrade
+registry.k8s.io/pause:3.10.2 sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4 upgrade
+registry.k8s.io/etcd:3.6.8-0 sha256:397189418d1a00e500c0605ad18d1baf3b541a1004d768448c367e48071622e5 upgrade
+# The pod network:
+ghcr.io/flannel-io/flannel:v0.28.11 sha256:b1a9ddf5f93425acff2ab79c01cc5660ef15bbb1bd4503d8c31522fc8ef16310 cni
+ghcr.io/flannel-io/flannel-cni-plugin:v1.10.0-flannel1 sha256:ec045a03f34228c2f9e357fbe6c3681935c70038c412ef24fc07de9e109d03ce cni

@@ -53,3 +53,18 @@ updates:
     ignore:
       - dependency-name: ubuntu
         update-types: [version-update:semver-major, version-update:semver-minor]
+  # kubernetes-node/ has only its Ubuntu base image to propose, as a new digest of
+  # the 24.04 LTS line, like linux/. Kubernetes, etcd, the CNI plugins and the
+  # baked images are pinned by hand together (versions.env, pins.sha256,
+  # images.lock), each a release at least 14 days old.
+  - package-ecosystem: docker
+    directory: /kubernetes-node
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore(deps)
+    ignore:
+      - dependency-name: ubuntu
+        update-types: [version-update:semver-major, version-update:semver-minor]

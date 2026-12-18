@@ -1,0 +1,183 @@
+#!/bin/bash
+# Smoke test of the lab-kubernetes-node image:
+#   kubernetes-node-smoke contents   what the image holds, without privileges
+#   kubernetes-node-smoke runtime    the running node (a Sysbox Pod, systemd as PID 1)
+#   kubernetes-node-smoke upgrade    runtime, then kubeadm upgrade apply to the staged version
+# `contents` runs in CI under `--network none --cap-drop ALL`. `runtime` and
+# `upgrade` need the Pod's contract (Sysbox, hostUsers: false); CI cannot run
+# them, and they must never be run in a privileged runc container. `upgrade`
+# changes the cluster: run it in a Pod you throw away. The tests use generic
+# sample data only: no lab content.
+set -euo pipefail
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+set -a
+. /etc/mls/node.env
+set +a
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+
+# Tags of the images in the tarballs of one group, sorted.
+tarball_tags() {
+  local tarball
+  for tarball in /opt/images/"$1"/*.tar; do
+    tar -xOf "$tarball" manifest.json | jq -r '.[].RepoTags[]'
+  done | sort
+}
+# The images kubeadm of the given version deploys, sorted.
+kubeadm_images() { "$1" config images list --kubernetes-version "$2" | sort; }
+
+contents() {
+  . /etc/os-release
+  [[ $ID == ubuntu && $VERSION_ID == 24.04 ]] || fail 'The base is not Ubuntu 24.04'
+  [[ $(id -u) == 0 && $HOME == /root && $PWD == /root ]] || fail 'The learner is not root in /root'
+  [[ $(readlink /sbin/init) == ../lib/systemd/systemd ]] || fail "/sbin/init is $(readlink /sbin/init)"
+
+  # The tools of the machine.
+  for tool in kubeadm kubelet kubectl crictl etcdctl etcdutl ctr containerd runc jq vim curl openssl iptables conntrack socat mls-wait-cluster; do
+    command -v "$tool" > /dev/null || fail "$tool is missing"
+  done
+  [[ -x /opt/cni/bin/bridge && -x /opt/cni/bin/host-local && -x /opt/cni/bin/portmap && -x /opt/cni/bin/loopback ]] || fail 'CNI plugins are missing'
+  [[ -s /opt/cni/manifests/kube-flannel.yml ]] || fail 'The CNI manifest is missing'
+
+  # One Kubernetes version on the PATH, and the next one staged, not installed.
+  [[ $(kubeadm version -o short) == "$K8S_VERSION" ]] || fail "kubeadm is $(kubeadm version -o short)"
+  [[ $(kubectl version --client -o json | jq -r .clientVersion.gitVersion) == "$K8S_VERSION" ]] || fail 'kubectl is not the pinned version'
+  [[ $(kubelet --version) == "Kubernetes $K8S_VERSION" ]] || fail "kubelet is $(kubelet --version)"
+  staged=/opt/upgrade/$K8S_UPGRADE_VERSION
+  [[ $(ls "$staged" | tr '\n' ' ') == 'etcdctl etcdutl kubeadm kubectl kubelet ' ]] || fail "$staged holds $(ls "$staged" | tr '\n' ' ')"
+  [[ $(ls /opt/upgrade | tr '\n' ' ') == "$K8S_UPGRADE_VERSION " ]] || fail "/opt/upgrade holds $(ls /opt/upgrade | tr '\n' ' ')"
+  [[ $("$staged/kubeadm" version -o short) == "$K8S_UPGRADE_VERSION" ]] || fail 'The staged kubeadm is not the upgrade version'
+  [[ $("$staged/kubelet" --version) == "Kubernetes $K8S_UPGRADE_VERSION" ]] || fail 'The staged kubelet is not the upgrade version'
+  [[ $("$staged/kubectl" version --client -o json | jq -r .clientVersion.gitVersion) == "$K8S_UPGRADE_VERSION" ]] || fail 'The staged kubectl is not the upgrade version'
+
+  # etcdctl is the etcd that kubeadm deploys, and the staged one is the upgrade's.
+  current_etcd=$(kubeadm_images kubeadm "$K8S_VERSION" | sed -n 's|^registry.k8s.io/etcd:\(.*\)-0$|v\1|p')
+  upgrade_etcd=$(kubeadm_images "$staged/kubeadm" "$K8S_UPGRADE_VERSION" | sed -n 's|^registry.k8s.io/etcd:\(.*\)-0$|v\1|p')
+  [[ $current_etcd == "$ETCD_VERSION" && $upgrade_etcd == "$ETCD_UPGRADE_VERSION" ]] || fail "versions.env names etcd $ETCD_VERSION and $ETCD_UPGRADE_VERSION, kubeadm deploys $current_etcd and $upgrade_etcd"
+  [[ $(etcdctl version | head -n 1) == "etcdctl version: ${ETCD_VERSION#v}" ]] || fail 'etcdctl is not the etcd version of kubeadm'
+  [[ $(etcdutl version | head -n 1) == "etcdutl version: ${ETCD_VERSION#v}" ]] || fail 'etcdutl is not the etcd version of kubeadm'
+  [[ $("$staged/etcdctl" version | head -n 1) == "etcdctl version: ${ETCD_UPGRADE_VERSION#v}" ]] || fail 'The staged etcdctl is not the upgrade etcd version'
+  [[ $(crictl --version) == "crictl version $CRICTL_VERSION" ]] || fail 'crictl is not the pinned version'
+
+  # The baked images are exactly what kubeadm lists for each version, plus the
+  # pod network's, which the bundled manifest names.
+  [[ $(tarball_tags current) == "$(kubeadm_images kubeadm "$K8S_VERSION")" ]] || fail "/opt/images/current does not match kubeadm's list for $K8S_VERSION"
+  [[ $(tarball_tags upgrade) == "$(kubeadm_images "$staged/kubeadm" "$K8S_UPGRADE_VERSION")" ]] || fail "/opt/images/upgrade does not match kubeadm's list for $K8S_UPGRADE_VERSION"
+  [[ $(tarball_tags cni) == "$(awk '$1 == "image:" {print $2}' /opt/cni/manifests/kube-flannel.yml | sort -u)" ]] || fail '/opt/images/cni does not match the images of the CNI manifest'
+  [[ $(ls /opt/images | tr '\n' ' ') == 'cni current upgrade ' ]] || fail "/opt/images holds $(ls /opt/images | tr '\n' ' ')"
+  [[ $PAUSE_IMAGE == "$(kubeadm_images kubeadm "$K8S_VERSION" | grep /pause:)" ]] || fail 'versions.env names another pause image than kubeadm'
+  grep -q "\"Type\": \"host-gw\"" /opt/cni/manifests/kube-flannel.yml || fail 'The CNI manifest is not host-gw'
+  grep -q "\"Network\": \"$POD_CIDR\"" /opt/cni/manifests/kube-flannel.yml || fail 'The CNI manifest has another pod CIDR'
+
+  # containerd: overlayfs, the systemd cgroup driver and the pause image.
+  containerd config dump > "$scratch/containerd.toml"
+  grep -qx "\s*SystemdCgroup = true" "$scratch/containerd.toml" || fail 'containerd does not use the systemd cgroup driver'
+  grep -q "snapshotter = 'overlayfs'" "$scratch/containerd.toml" || fail 'containerd does not use the overlayfs snapshotter'
+  grep -q "sandbox = '$PAUSE_IMAGE'" "$scratch/containerd.toml" || fail 'containerd has another sandbox image'
+  [[ $(containerd --version | awk '{print $3}') == v2.* ]] || fail "unexpected containerd: $(containerd --version)"
+
+  # systemd boots into the cluster's services.
+  for unit in /usr/lib/systemd/system/kubelet.service /usr/lib/systemd/system/mls-cluster-init.service /usr/lib/systemd/system/containerd.service; do
+    systemd-analyze verify "$unit" || fail "$unit does not verify"
+  done
+  for unit in containerd kubelet mls-cluster-init; do
+    systemctl is-enabled --quiet "$unit.service" || fail "$unit.service is not enabled"
+  done
+  [[ $(systemctl is-enabled systemd-udevd.service) == masked ]] || fail 'systemd-udevd is not masked'
+  [[ -f /etc/systemd/system/kubelet.service.d/10-kubeadm.conf || -f /usr/lib/systemd/system/kubelet.service.d/10-kubeadm.conf ]] || fail 'kubelet has no kubeadm drop-in'
+  [[ ! -s /etc/machine-id ]] || fail 'The image has a machine ID'
+  test -s /etc/ld.so.cache && test -s /var/lib/systemd/catalog/database || fail 'The image-time caches are missing'
+  bash -n /usr/local/sbin/mls-cluster-init && bash -n /usr/local/bin/mls-wait-cluster
+
+  # The image carries no cluster state, no credential and no outer cluster token.
+  [[ ! -e /var/run/secrets && ! -e /run/secrets/kubernetes.io && ! -e /root/.kube && ! -e /etc/kubernetes && ! -e /var/lib/mls ]] || fail 'The image holds cluster state or secrets'
+  [[ -z $(env | grep '^KUBERNETES_' || true) ]] || fail 'KUBERNETES_* variables are set'
+  [[ -z $(awk -F: '$3 >= 1000 && $3 < 65534' /etc/passwd) ]] || fail 'The image has a human user'
+  for dir in /home /srv /mnt /media /workspace; do
+    [[ ! -e $dir || -z $(ls -A "$dir") ]] || fail "$dir is not empty"
+  done
+
+  # mls-wait-cluster: a Ready node, a node that is not, and no cluster at all,
+  # against a stub kubectl that prints a node list.
+  stub=$scratch/stub
+  mkdir "$stub"
+  printf '%s\n' '#!/bin/sh' 'cat "$MLS_STUB_NODES"' > "$stub/kubectl"
+  chmod +x "$stub/kubectl"
+  : > "$scratch/kubeconfig"
+  nodes() { printf '{"items":[{"status":{"conditions":[{"type":"MemoryPressure","status":"False"},{"type":"Ready","status":"%s"}]}}]}\n' "$1" > "$scratch/nodes.json"; }
+  wait_cluster() { PATH=$stub:$PATH MLS_STUB_NODES=$scratch/nodes.json KUBECONFIG=$scratch/kubeconfig mls-wait-cluster "$@" 2> /dev/null; }
+  nodes True
+  wait_cluster 3 || fail 'mls-wait-cluster does not accept a Ready node'
+  nodes False
+  ! wait_cluster 3 || fail 'mls-wait-cluster accepts a node that is not Ready'
+  echo '{"items":[]}' > "$scratch/nodes.json"
+  ! wait_cluster 1 || fail 'mls-wait-cluster accepts a cluster without nodes'
+  rc=0
+  KUBECONFIG=$scratch/missing mls-wait-cluster 1 2> /dev/null || rc=$?
+  [[ $rc == 1 ]] || fail "mls-wait-cluster without a kubeconfig exits $rc, not 1"
+  rc=0
+  mls-wait-cluster soon 2> /dev/null || rc=$?
+  [[ $rc == 2 ]] || fail "mls-wait-cluster with a bad argument exits $rc, not 2"
+
+  { du -sh /usr /opt /var 2> /dev/null || true; } | tr '\n' ' '
+  echo
+  echo 'kubernetes-node-smoke contents: ok'
+}
+
+# Waits for the first-boot service, which is active once the node is Ready.
+cluster_up() {
+  [[ $(cat /proc/1/comm) == systemd ]] || fail "PID 1 is $(cat /proc/1/comm), not systemd"
+  [[ $(stat -f -c %T /sys/fs/cgroup) == cgroup2fs ]] || fail 'cgroup v2 is not mounted'
+  [[ ! -e /var/run/secrets/kubernetes.io/serviceaccount/token ]] || fail 'The outer cluster token is mounted'
+  mls-wait-cluster 300
+  systemctl is-active --quiet mls-cluster-init.service || fail 'mls-cluster-init is not active'
+  export KUBECONFIG=/root/.kube/config
+}
+
+runtime() {
+  cluster_up
+  [[ $(kubectl get nodes -o name | wc -l) == 1 ]] || fail 'There is not exactly one node'
+  [[ -z $(kubectl get nodes -o jsonpath='{.items[0].spec.taints}') ]] || fail 'The node is tainted'
+  [[ $(kubectl version -o json | jq -r .serverVersion.gitVersion) == "$K8S_VERSION" ]] || fail 'The API server is not the pinned version'
+  # The control plane runs, from the baked images (nothing can be pulled).
+  kubectl wait --for=condition=Ready pod --all --namespace kube-system --timeout=300s
+  kubectl wait --for=condition=Ready pod --all --namespace kube-flannel --timeout=300s
+  [[ $(crictl images -o json | jq -r '[.images[].repoTags[]] | length') -ge 16 ]] || fail 'The baked images are not all in containerd'
+  # A workload schedules on the control-plane node and starts from a baked image.
+  kubectl run mls-smoke --image="$PAUSE_IMAGE" --image-pull-policy=IfNotPresent --restart=Never
+  kubectl wait --for=condition=Ready pod/mls-smoke --timeout=120s
+  kubectl delete pod mls-smoke --wait=true
+  # No token of the outer cluster reached the node's processes.
+  for pid in $(pidof kubelet containerd); do
+    [[ -z $(tr '\0' '\n' < "/proc/$pid/environ" | grep '^KUBERNETES_SERVICE' || true) ]] || fail "process $pid has the outer cluster's service variables"
+  done
+  # Reboot-safe: a second run of the service does nothing.
+  systemctl restart mls-cluster-init.service
+  systemctl is-active --quiet mls-cluster-init.service || fail 'mls-cluster-init is not active after a restart'
+  echo 'kubernetes-node-smoke runtime: ok'
+}
+
+# What the learner does: swap the staged binaries in and upgrade the cluster.
+upgrade() {
+  runtime
+  staged=/opt/upgrade/$K8S_UPGRADE_VERSION
+  install -m 0755 "$staged/kubeadm" "$staged/kubelet" "$staged/kubectl" /usr/bin/
+  kubeadm upgrade apply "$K8S_UPGRADE_VERSION" --yes
+  systemctl daemon-reload
+  systemctl restart kubelet
+  for _ in $(seq 60); do
+    [[ $(kubectl get nodes -o jsonpath='{.items[0].status.nodeInfo.kubeletVersion}') == "$K8S_UPGRADE_VERSION" ]] && break
+    sleep 5
+  done
+  mls-wait-cluster 300
+  [[ $(kubectl version -o json | jq -r .serverVersion.gitVersion) == "$K8S_UPGRADE_VERSION" ]] || fail 'The API server was not upgraded'
+  echo 'kubernetes-node-smoke upgrade: ok'
+}
+
+case "${1:-}" in
+  contents) contents ;;
+  runtime) runtime ;;
+  upgrade) upgrade ;;
+  *) echo 'usage: kubernetes-node-smoke contents|runtime|upgrade' >&2; exit 2 ;;
+esac

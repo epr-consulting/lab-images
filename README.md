@@ -12,6 +12,7 @@ pinned downloads, smoke test and CI workflow.
 | [`cli/`](cli/) | `ghcr.io/epr-consulting/lab-cli` | The vCluster and Helm CLIs the lab worker runs, rebuilt with a patched Go toolchain |
 | [`project/`](project/) | `ghcr.io/epr-consulting/lab-project` | The toolchains of project labs (CI/CD, IaC, MLOps, web and mobile tiers) |
 | [`linux/`](linux/) | `ghcr.io/epr-consulting/lab-linux` | Linux basic in a user namespace, plus systemd and Docker tiers for separately qualified Kata VM environments |
+| [`kubernetes-node/`](kubernetes-node/) | `ghcr.io/epr-consulting/lab-kubernetes-node` | A single-node Kubernetes machine (systemd, containerd, kubeadm, baked images and a staged upgrade) for CKA and CKS practice in an unprivileged Sysbox Pod |
 
 The [Kata guest-kernel build](kata-kernel/) additionally produces versioned,
 checksum-pinned public kernel archives with corresponding sources. Its image is
