@@ -7,7 +7,7 @@
 #   docker buildx build --build-context shell=control --target <track> project
 FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS debian
 
-FROM golang:1.27-trixie@sha256:9baa6b4187bbb98d240372a8a235ac0bb6b5ddd52bba1431dc2f7c0705862728 AS go-tools
+FROM golang:1.27-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c AS go-tools
 
 # The hidden-test runner (epr-consulting/backend#486): the program of the control
 # image, built from the same source, and copied into the base of every tier. It
