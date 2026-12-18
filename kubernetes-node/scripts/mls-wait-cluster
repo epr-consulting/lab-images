@@ -1,0 +1,25 @@
+#!/bin/bash
+# mls-wait-cluster [seconds]: block until the node is Ready, for at most 300
+# seconds (or the argument, or $MLS_WAIT_TIMEOUT). Exit status: 0 ready, 1 timed
+# out, 2 bad usage. Lab setup scripts run this before they touch the cluster.
+set -uo pipefail
+
+timeout=${1:-${MLS_WAIT_TIMEOUT:-300}}
+[[ $timeout =~ ^[0-9]+$ ]] || { echo 'usage: mls-wait-cluster [seconds]' >&2; exit 2; }
+kubeconfig=${KUBECONFIG:-/root/.kube/config}
+deadline=$((SECONDS + timeout))
+
+# Every node has a Ready condition that is True, and there is at least one node.
+ready='(.items | length > 0) and all(.items[]; any(.status.conditions[]?; .type == "Ready" and .status == "True"))'
+
+while :; do
+  if [[ -r $kubeconfig ]] \
+    && kubectl --kubeconfig "$kubeconfig" --request-timeout=5s get nodes -o json 2> /dev/null | jq -e "$ready" > /dev/null 2>&1; then
+    echo 'mls-wait-cluster: the node is Ready' >&2
+    exit 0
+  fi
+  (( SECONDS < deadline )) || break
+  sleep 2
+done
+echo "mls-wait-cluster: the node is not Ready after ${timeout}s (mls-cluster-init is $(systemctl is-active mls-cluster-init 2> /dev/null || true))" >&2
+exit 1

@@ -1,0 +1,110 @@
+#!/bin/bash
+# First boot of the kubernetes-node image: import the baked images, run
+# kubeadm init for one control-plane node that also runs workloads, install the
+# bundled pod network and wait until the node is Ready. Started by
+# mls-cluster-init.service, which is active once the cluster is ready.
+# Idempotent: a finished initialisation is a no-op, and a failed one resumes
+# (an interrupted kubeadm init is reset and repeated). Needs no network.
+set -euo pipefail
+
+set -a
+. /etc/mls/node.env
+set +a
+state=/var/lib/mls
+criSocket=unix:///run/containerd/containerd.sock
+admin=/etc/kubernetes/admin.conf
+log() { echo "mls-cluster-init: $*"; }
+
+if [[ -e $state/cluster-init.done ]]; then
+  log 'the cluster is already initialised'
+  exit 0
+fi
+install -d -m 0755 "$state"
+
+log 'waiting for containerd'
+for _ in $(seq 60); do
+  ctr version > /dev/null 2>&1 && break
+  sleep 2
+done
+ctr version > /dev/null
+
+# The control-plane images, the upgrade target's and the pod network's are all
+# in /opt/images: nothing is pulled, because the lab network has no registry.
+if [[ ! -e $state/images-imported ]]; then
+  log 'importing the baked images'
+  for tarball in /opt/images/current/*.tar /opt/images/cni/*.tar /opt/images/upgrade/*.tar; do
+    ctr --namespace k8s.io images import "$tarball" > /dev/null
+  done
+  touch "$state/images-imported"
+fi
+
+# Best effort: the kubeadm preflight check wants these, and the Pod's user
+# namespace may or may not own them.
+sysctl -q -w net.ipv4.ip_forward=1 net.bridge.bridge-nf-call-iptables=1 net.bridge.bridge-nf-call-ip6tables=1 2> /dev/null || true
+
+if [[ ! -e $state/kubeadm-init.done ]]; then
+  if [[ -e $state/kubeadm-init.started ]]; then
+    log 'a previous kubeadm init did not finish: resetting it'
+    kubeadm reset --force --cri-socket "$criSocket" || true
+  fi
+  touch "$state/kubeadm-init.started"
+  # taints: [] leaves the control-plane node schedulable. The ignored preflight
+  # errors are checks of a real machine: the Pod shares the host's kernel and
+  # has no swap and no br_netfilter module of its own. The kubelet and
+  # kube-proxy leave the kernel settings that the Pod's user namespace does
+  # not own as they are.
+  cat > "$state/kubeadm-init.yaml" << CONFIG
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: InitConfiguration
+nodeRegistration:
+  criSocket: $criSocket
+  imagePullPolicy: IfNotPresent
+  taints: []
+  ignorePreflightErrors:
+    - Swap
+    - SystemVerification
+    - FileContent--proc-sys-net-bridge-bridge-nf-call-iptables
+---
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: ClusterConfiguration
+kubernetesVersion: $K8S_VERSION
+networking:
+  podSubnet: $POD_CIDR
+  serviceSubnet: $SERVICE_CIDR
+---
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+cgroupDriver: systemd
+failSwapOn: false
+featureGates:
+  KubeletInUserNamespace: true
+---
+apiVersion: kubeproxy.config.k8s.io/v1alpha1
+kind: KubeProxyConfiguration
+conntrack:
+  maxPerCore: 0
+  tcpEstablishedTimeout: 0s
+  tcpCloseWaitTimeout: 0s
+CONFIG
+  log "kubeadm init $K8S_VERSION"
+  kubeadm init --config "$state/kubeadm-init.yaml"
+  touch "$state/kubeadm-init.done"
+fi
+
+install -D -m 0600 "$admin" /root/.kube/config
+
+log 'installing the pod network'
+for _ in $(seq 30); do
+  kubectl --kubeconfig "$admin" apply -f /opt/cni/manifests/kube-flannel.yml && break
+  sleep 2
+done
+kubectl --kubeconfig "$admin" get daemonset --namespace kube-flannel kube-flannel-ds > /dev/null
+
+# Already untainted by the init configuration; this only repairs a node that
+# someone tainted since an earlier attempt.
+kubectl --kubeconfig "$admin" taint nodes --all node-role.kubernetes.io/control-plane:NoSchedule- 2> /dev/null || true
+
+log 'waiting for the node to be Ready'
+KUBECONFIG=/root/.kube/config mls-wait-cluster 300
+touch "$state/cluster-init.done"
+log 'done'

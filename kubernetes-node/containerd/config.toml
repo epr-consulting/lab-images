@@ -1,0 +1,22 @@
+# containerd for one Kubernetes node inside a Sysbox Pod: the overlayfs
+# snapshotter, the systemd cgroup driver that kubelet uses, and the pause image
+# of the pinned Kubernetes version (replaced at build time from versions.env).
+version = 4
+
+[plugins.'io.containerd.cri.v1.images']
+  snapshotter = 'overlayfs'
+
+  [plugins.'io.containerd.cri.v1.images'.pinned_images]
+    sandbox = '@PAUSE_IMAGE@'
+
+[plugins.'io.containerd.cri.v1.runtime']
+  # The Pod has no AppArmor, and root in it is not host root: it cannot lower a
+  # process's OOM score.
+  disable_apparmor = true
+  restrict_oom_score_adj = true
+
+  [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc]
+    runtime_type = 'io.containerd.runc.v2'
+
+    [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]
+      SystemdCgroup = true

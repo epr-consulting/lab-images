@@ -1,0 +1,13 @@
+*
+!Dockerfile
+!download.sh
+!versions.env
+!pins.sha256
+!images.lock
+!containerd/
+!containerd/config.toml
+!systemd/
+!systemd/*
+!scripts/
+!scripts/*
+!smoke.sh
