@@ -115,7 +115,7 @@ All of them are checksummed downloads of upstream releases (see Moving the versi
 natively on both architectures, and none carries content:
 
 - **kube-bench** with the upstream benchmark definitions. It reads them from
-  `/etc/kube-bench/cfg`: `kube-bench run --config-dir /etc/kube-bench/cfg --config /etc/kube-bench/cfg/config.yaml`.
+  `/etc/kube-bench/cfg`, which is kube-bench's default `--config-dir`, so `kube-bench run` finds them.
 - **Trivy** scans images, file systems and configuration and writes SBOMs (checked in the
   contents test, offline). Its vulnerability database is not in the image: it changes daily
   and cannot be pinned, and the lab network has none to download it from, so
