@@ -1,6 +1,7 @@
 # containerd for one Kubernetes node inside a Sysbox Pod: the overlayfs
 # snapshotter, the systemd cgroup driver that kubelet uses, and the pause image
-# of the pinned Kubernetes version (replaced at build time from versions.env).
+# of the pinned Kubernetes version (replaced at build time from versions.env), and
+# the gVisor runtime for CKS sandboxing.
 version = 4
 
 [plugins.'io.containerd.cri.v1.images']
@@ -20,3 +21,8 @@ version = 4
 
     [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]
       SystemdCgroup = true
+
+  # gVisor (CKS sandboxing): a RuntimeClass whose handler is runsc selects it.
+  # The learner creates the RuntimeClass; the image only registers the runtime.
+  [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc]
+    runtime_type = 'io.containerd.runsc.v1'

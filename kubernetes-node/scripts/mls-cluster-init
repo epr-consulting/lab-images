@@ -11,6 +11,16 @@ set -a
 . /etc/mls/node.env
 set +a
 state=/var/lib/mls
+# The pod network: flannel (the default) or cilium, the one that enforces
+# NetworkPolicy. Whoever builds the Pod writes the choice to /etc/mls/cni before
+# first boot; nothing is chosen at run time by the learner.
+cni=flannel
+[[ -s /etc/mls/cni ]] && cni=$(tr -d '[:space:]' < /etc/mls/cni)
+case "$cni" in
+  flannel) cni_images=cni; cni_manifest=kube-flannel.yml; cni_namespace=kube-flannel; cni_workload='daemonset/kube-flannel-ds' ;;
+  cilium) cni_images=cilium; cni_manifest=cilium.yaml; cni_namespace=kube-system; cni_workload='daemonset/cilium' ;;
+  *) echo "mls-cluster-init: /etc/mls/cni names an unknown pod network: $cni" >&2; exit 1 ;;
+esac
 criSocket=unix:///run/containerd/containerd.sock
 admin=/etc/kubernetes/admin.conf
 log() { echo "mls-cluster-init: $*"; }
@@ -28,11 +38,11 @@ for _ in $(seq 60); do
 done
 ctr version > /dev/null
 
-# The control-plane images, the upgrade target's and the pod network's are all
-# in /opt/images: nothing is pulled, because the lab network has no registry.
+# The control-plane images, the upgrade target's and the chosen pod network's are all
+# in /opt/images (the other network's stay unloaded, which keeps the first boot short): nothing is pulled, because the lab network has no registry.
 if [[ ! -e $state/images-imported ]]; then
   log 'importing the baked images'
-  for tarball in /opt/images/current/*.tar /opt/images/cni/*.tar /opt/images/upgrade/*.tar; do
+  for tarball in /opt/images/current/*.tar "/opt/images/$cni_images"/*.tar /opt/images/upgrade/*.tar; do
     ctr --namespace k8s.io images import "$tarball" > /dev/null
   done
   touch "$state/images-imported"
@@ -93,12 +103,12 @@ fi
 
 install -D -m 0600 "$admin" /root/.kube/config
 
-log 'installing the pod network'
+log "installing the pod network ($cni)"
 for _ in $(seq 30); do
-  kubectl --kubeconfig "$admin" apply -f /opt/cni/manifests/kube-flannel.yml && break
+  kubectl --kubeconfig "$admin" apply -f "/opt/cni/manifests/$cni_manifest" && break
   sleep 2
 done
-kubectl --kubeconfig "$admin" get daemonset --namespace kube-flannel kube-flannel-ds > /dev/null
+kubectl --kubeconfig "$admin" get --namespace "$cni_namespace" "$cni_workload" > /dev/null
 
 # Already untainted by the init configuration; this only repairs a node that
 # someone tainted since an earlier attempt.

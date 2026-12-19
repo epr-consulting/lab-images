@@ -71,6 +71,67 @@ binaries() {
     "$dl/$name" > "$out/opt/cni/manifests/kube-flannel.yml"
   grep -q '"Type": "host-gw"' "$out/opt/cni/manifests/kube-flannel.yml"
   grep -q "\"Network\": \"$POD_CIDR\"" "$out/opt/cni/manifests/kube-flannel.yml"
+
+  cks_tools
+}
+
+# The CKS tools. The upstream archives name their platform as x86_64/aarch64 (Falco,
+# gVisor) or in their own way (Trivy); every file is still checked by pins.sha256.
+cks_tools() {
+  local name garch
+  case "$arch" in amd64) garch=x86_64 ;; arm64) garch=aarch64 ;; esac
+  install -d "$out/etc/kube-bench" "$out/etc/falco" "$out/usr/share/falco"
+
+  # kube-bench with its benchmark definitions (cfg/), which it reads from /etc/kube-bench/cfg.
+  name=kube-bench-$KUBE_BENCH_VERSION-linux-$arch.tar.gz
+  fetch "$name" "https://github.com/aquasecurity/kube-bench/releases/download/$KUBE_BENCH_VERSION/kube-bench_${KUBE_BENCH_VERSION#v}_linux_$arch.tar.gz"
+  tar -xzf "$dl/$name" -C "$out/usr/local/bin" kube-bench
+  tar -xzf "$dl/$name" -C "$out/etc/kube-bench" cfg
+
+  # Trivy: image scanning and SBOM generation. Its vulnerability database is not
+  # included (it is downloaded, changes daily and cannot be pinned).
+  name=trivy-$TRIVY_VERSION-linux-$arch.tar.gz
+  fetch "$name" "https://github.com/aquasecurity/trivy/releases/download/$TRIVY_VERSION/trivy_${TRIVY_VERSION#v}_Linux-$([[ $arch == amd64 ]] && echo 64bit || echo ARM64).tar.gz"
+  tar -xzf "$dl/$name" -C "$out/usr/local/bin" trivy
+
+  # Falco with its default rules and the container plugin. No driver is built or
+  # installed: the modern eBPF probe is inside the falco binary.
+  name=falco-$FALCO_VERSION-linux-$arch.tar.gz
+  fetch "$name" "https://download.falco.org/packages/bin/$garch/falco-$FALCO_VERSION-$garch.tar.gz"
+  tar -xzf "$dl/$name" -C "$dl" --strip-components=1 "falco-$FALCO_VERSION-$garch/usr/bin" "falco-$FALCO_VERSION-$garch/usr/share/falco" "falco-$FALCO_VERSION-$garch/etc/falco"
+  install -m 0755 "$dl/usr/bin/falco" "$dl/usr/bin/falcoctl" "$out/usr/local/bin/"
+  cp -a "$dl/usr/share/falco/." "$out/usr/share/falco/"
+  cp -a "$dl/etc/falco/." "$out/etc/falco/"
+  rm -rf "$dl/usr" "$dl/etc"
+
+  # gVisor: runsc, its containerd shim and their helpers; the image only registers the runtime.
+  name=gvisor-$GVISOR_RELEASE-linux-$arch.tar.bz2
+  fetch "$name" "https://storage.googleapis.com/gvisor/releases/release/$GVISOR_RELEASE/$garch/gvisor.tar.bz2"
+  # runsc and the shim are launchers: the helpers in gvisor-bin/ go beside them.
+  tar -xjf "$dl/$name" -C "$out/usr/local/bin" --no-same-owner
+
+  cilium_manifest
+}
+
+# Cilium, the CNI that enforces NetworkPolicy: its manifest is rendered from the
+# pinned chart by the pinned Helm (which stays in the build stage). One node, one
+# operator, kube-proxy kept, no Hubble and no Envoy DaemonSet, nothing pulled.
+cilium_manifest() {
+  local name
+  name=helm-$HELM_VERSION-linux-$arch.tar.gz
+  fetch "$name" "https://get.helm.sh/helm-$HELM_VERSION-linux-$arch.tar.gz"
+  tar -xzf "$dl/$name" -C "$dl" --strip-components=1 "linux-$arch/helm"
+  name=cilium-${CILIUM_VERSION#v}.tgz
+  fetch "$name" "https://helm.cilium.io/$name"
+  "$dl/helm" template cilium "$dl/$name" --namespace kube-system \
+    --set image.pullPolicy=IfNotPresent --set operator.image.pullPolicy=IfNotPresent \
+    --set operator.replicas=1 --set ipam.mode=kubernetes --set kubeProxyReplacement=false \
+    --set hubble.enabled=false --set envoy.enabled=false \
+    > "$out/opt/cni/manifests/cilium.yaml"
+  # The chart must name exactly the cilium group of images.lock (by tag; the manifest also carries digests).
+  diff <(awk '$1 == "image:" {gsub(/"/, "", $2); sub(/@.*/, "", $2); print $2}' "$out/opt/cni/manifests/cilium.yaml" | sort -u) \
+       <(awk '$3 == "cilium" {print $1}' images.lock | sort) \
+    || { echo 'the rendered Cilium manifest and the cilium group of images.lock disagree' >&2; exit 1; }
 }
 
 # images: one docker-archive tarball per image, tagged with its reference, in the

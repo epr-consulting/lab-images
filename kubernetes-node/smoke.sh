@@ -34,11 +34,30 @@ contents() {
   [[ $(readlink /sbin/init) == ../lib/systemd/systemd ]] || fail "/sbin/init is $(readlink /sbin/init)"
 
   # The tools of the machine.
-  for tool in kubeadm kubelet kubectl crictl etcdctl etcdutl ctr containerd runc jq vim curl openssl iptables conntrack socat mls-wait-cluster; do
+  for tool in kubeadm kubelet kubectl crictl etcdctl etcdutl ctr containerd runc jq vim curl openssl iptables conntrack socat mls-wait-cluster \
+    kube-bench trivy falco falcoctl runsc containerd-shim-runsc-v1 apparmor_parser aa-status; do
     command -v "$tool" > /dev/null || fail "$tool is missing"
   done
   [[ -x /opt/cni/bin/bridge && -x /opt/cni/bin/host-local && -x /opt/cni/bin/portmap && -x /opt/cni/bin/loopback ]] || fail 'CNI plugins are missing'
   [[ -s /opt/cni/manifests/kube-flannel.yml ]] || fail 'The CNI manifest is missing'
+
+  # The CKS tools, at their pinned versions. No Helm: it only renders Cilium at build time.
+  [[ $(kube-bench version) == "${KUBE_BENCH_VERSION#v}" ]] || fail "kube-bench is $(kube-bench version)"
+  [[ $(trivy --version | head -n 1) == "Version: ${TRIVY_VERSION#v}" ]] || fail "trivy is $(trivy --version | head -n 1)"
+  [[ $(falco --version | head -n 1) == *"$FALCO_VERSION"* ]] || fail "falco is $(falco --version | head -n 1)"
+  falcoctl version > /dev/null || fail 'falcoctl does not run'
+  [[ $(runsc --version | head -n 1) == "runsc version release-$GVISOR_RELEASE" ]] || fail "runsc is $(runsc --version | head -n 1)"
+  containerd-shim-runsc-v1 --help > /dev/null 2>&1 || containerd-shim-runsc-v1 -h > /dev/null 2>&1 || fail 'the gVisor containerd shim does not run'
+  [[ -s /etc/kube-bench/cfg/config.yaml && -s /etc/kube-bench/cfg/cis-1.12/master.yaml ]] || fail 'kube-bench has no benchmark definitions'
+  [[ -s /etc/falco/falco.yaml && -s /etc/falco/falco_rules.yaml && -s /usr/share/falco/plugins/libcontainer.so ]] || fail 'Falco has no configuration, rules or container plugin'
+  falco --validate /etc/falco/falco_rules.yaml > /dev/null 2>&1 || fail 'the default Falco rules do not validate'
+  ! command -v helm > /dev/null || fail 'Helm is in the image'
+  apparmor_parser --version > /dev/null || fail 'apparmor_parser does not run'
+  # Trivy writes an SBOM of a directory with no network and no vulnerability database.
+  mkdir "$scratch/sbom" && echo 'sample' > "$scratch/sbom/file.txt"
+  trivy fs --quiet --skip-db-update --skip-java-db-update --offline-scan --scanners license --format cyclonedx --output "$scratch/sbom.json" "$scratch/sbom" \
+    && jq -e '.bomFormat == "CycloneDX"' "$scratch/sbom.json" > /dev/null || fail 'trivy cannot write an SBOM offline'
+  grep -q "runtimes.runsc\]" /etc/containerd/config.toml && grep -q "io.containerd.runsc.v1" /etc/containerd/config.toml || fail 'containerd does not register gVisor'
 
   # One Kubernetes version on the PATH, and the next one staged, not installed.
   [[ $(kubeadm version -o short) == "$K8S_VERSION" ]] || fail "kubeadm is $(kubeadm version -o short)"
@@ -65,7 +84,11 @@ contents() {
   [[ $(tarball_tags current) == "$(kubeadm_images kubeadm "$K8S_VERSION")" ]] || fail "/opt/images/current does not match kubeadm's list for $K8S_VERSION"
   [[ $(tarball_tags upgrade) == "$(kubeadm_images "$staged/kubeadm" "$K8S_UPGRADE_VERSION")" ]] || fail "/opt/images/upgrade does not match kubeadm's list for $K8S_UPGRADE_VERSION"
   [[ $(tarball_tags cni) == "$(awk '$1 == "image:" {print $2}' /opt/cni/manifests/kube-flannel.yml | sort -u)" ]] || fail '/opt/images/cni does not match the images of the CNI manifest'
-  [[ $(ls /opt/images | tr '\n' ' ') == 'cni current upgrade ' ]] || fail "/opt/images holds $(ls /opt/images | tr '\n' ' ')"
+  # Cilium enforces NetworkPolicy (flannel does not): its images are baked, in a
+  # group that mls-cluster-init loads only when /etc/mls/cni says cilium, and they are exactly the manifest's.
+  [[ $(tarball_tags cilium) == "$(awk '$1 == "image:" {gsub(/"/, "", $2); sub(/@.*/, "", $2); print $2}' /opt/cni/manifests/cilium.yaml | sort -u)" ]] || fail '/opt/images/cilium does not match the images of the Cilium manifest'
+  grep -q "cilium-operator" /opt/cni/manifests/cilium.yaml || fail 'The Cilium manifest has no operator'
+  [[ $(ls /opt/images | tr '\n' ' ') == 'cilium cni current upgrade ' ]] || fail "/opt/images holds $(ls /opt/images | tr '\n' ' ')"
   [[ $PAUSE_IMAGE == "$(kubeadm_images kubeadm "$K8S_VERSION" | grep /pause:)" ]] || fail 'versions.env names another pause image than kubeadm'
   grep -q "\"Type\": \"host-gw\"" /opt/cni/manifests/kube-flannel.yml || fail 'The CNI manifest is not host-gw'
   grep -q "\"Network\": \"$POD_CIDR\"" /opt/cni/manifests/kube-flannel.yml || fail 'The CNI manifest has another pod CIDR'
@@ -142,7 +165,10 @@ runtime() {
   [[ $(kubectl version -o json | jq -r .serverVersion.gitVersion) == "$K8S_VERSION" ]] || fail 'The API server is not the pinned version'
   # The control plane runs, from the baked images (nothing can be pulled).
   kubectl wait --for=condition=Ready pod --all --namespace kube-system --timeout=300s
-  kubectl wait --for=condition=Ready pod --all --namespace kube-flannel --timeout=300s
+  cni=flannel
+  [[ -s /etc/mls/cni ]] && cni=$(tr -d '[:space:]' < /etc/mls/cni)
+  [[ $cni == flannel ]] && cni_namespace=kube-flannel || cni_namespace=kube-system
+  kubectl wait --for=condition=Ready pod --all --namespace "$cni_namespace" --timeout=300s
   [[ $(crictl images -o json | jq -r '[.images[].repoTags[]] | length') -ge 16 ]] || fail 'The baked images are not all in containerd'
   # A workload schedules on the control-plane node and starts from a baked image.
   kubectl run mls-smoke --image="$PAUSE_IMAGE" --image-pull-policy=IfNotPresent --restart=Never
