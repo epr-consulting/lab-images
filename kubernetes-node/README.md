@@ -128,6 +128,12 @@ Two things a learner needs: `kubeadm upgrade apply` and `kubeadm upgrade node` n
 kernel configuration, the check `mls-cluster-init` ignores too), and kube-bench is given
 the Kubernetes version from the kubelet because a worker has no kubeconfig to ask.
 
+**Dev run of the published main image, flannel, 19 Dec 2026** (image
+`sha256:3bc1493ae081c075c629c35388a872f1a4118e4b6c8151755b487cf66e4cf412`, commit 93971345,
+pulled cold from ghcr onto a freshly created Sysbox node, scripts exactly as shipped): all
+five phases passed; three Ready nodes 92 s after applying the Pods (target 120 s), the boot
+phase 79 s including the pull.
+
 ## The pod network and NetworkPolicy
 
 flannel connects the pods and masquerades their traffic, but it does not implement
