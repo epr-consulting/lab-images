@@ -16,6 +16,12 @@ state=/var/lib/mls
 # first boot; nothing is chosen at run time by the learner.
 cni=flannel
 [[ -s /etc/mls/cni ]] && cni=$(tr -d '[:space:]' < /etc/mls/cni)
+# The node's role: the control plane (the default, which runs kubeadm init) or a
+# worker (which only prepares; mls-join-worker joins it to a cluster). Written to
+# /etc/mls/role by whoever builds the Pod, like /etc/mls/cni.
+role=control-plane
+[[ -s /etc/mls/role ]] && role=$(tr -d '[:space:]' < /etc/mls/role)
+[[ $role == control-plane || $role == worker ]] || { echo "mls-cluster-init: /etc/mls/role names an unknown role: $role" >&2; exit 1; }
 case "$cni" in
   flannel) cni_images=cni; cni_manifest=kube-flannel.yml; cni_namespace=kube-flannel; cni_workload='daemonset/kube-flannel-ds' ;;
   cilium) cni_images=cilium; cni_manifest=cilium.yaml; cni_namespace=kube-system; cni_workload='daemonset/cilium' ;;
@@ -51,6 +57,14 @@ fi
 # Best effort: the kubeadm preflight check wants these, and the Pod's user
 # namespace may or may not own them.
 sysctl -q -w net.ipv4.ip_forward=1 net.bridge.bridge-nf-call-iptables=1 net.bridge.bridge-nf-call-ip6tables=1 2> /dev/null || true
+
+# A worker has no cluster of its own: with its images and settings ready it is
+# done, and the node joins when mls-join-worker is given the cluster's address.
+if [[ $role == worker ]]; then
+  touch "$state/cluster-init.done"
+  log 'worker: ready to join (run mls-join-worker <endpoint> <token> <ca-cert-hash>)'
+  exit 0
+fi
 
 if [[ ! -e $state/kubeadm-init.done ]]; then
   if [[ -e $state/kubeadm-init.started ]]; then

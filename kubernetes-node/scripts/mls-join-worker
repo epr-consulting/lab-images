@@ -1,0 +1,64 @@
+#!/bin/bash
+# mls-join-worker <endpoint> <token> <ca-cert-hash>: join this node, whose role
+# is worker (/etc/mls/role), to the cluster of a control-plane node, as printed by
+# mls-join-info there. Exit status: 0 joined (also when it already had), 1 failed,
+# 2 bad usage. Idempotent: an interrupted join is reset and repeated. Needs no
+# network beyond the control plane's API server (the images are baked in).
+set -euo pipefail
+
+usage() { echo 'usage: mls-join-worker <host:port> <token> <sha256:ca-cert-hash>' >&2; exit 2; }
+[[ $# == 3 ]] || usage
+endpoint=$1 token=$2 hash=$3
+[[ $endpoint =~ ^[A-Za-z0-9.:_-]+:[0-9]+$ ]] || usage
+[[ $token =~ ^[a-z0-9]{6}\.[a-z0-9]{16}$ ]] || usage
+[[ $hash =~ ^sha256:[0-9a-f]{64}$ ]] || usage
+
+role=control-plane
+[[ -s /etc/mls/role ]] && role=$(tr -d '[:space:]' < /etc/mls/role)
+[[ $role == worker ]] || { echo "mls-join-worker: this node's role is $role, not worker" >&2; exit 1; }
+
+state=/var/lib/mls
+criSocket=unix:///run/containerd/containerd.sock
+log() { echo "mls-join-worker: $*"; }
+
+# The images are imported by mls-cluster-init, which a worker runs at boot.
+for _ in $(seq 150); do
+  [[ -e $state/cluster-init.done ]] && break
+  sleep 2
+done
+[[ -e $state/cluster-init.done ]] || { echo 'mls-join-worker: mls-cluster-init has not finished' >&2; exit 1; }
+
+if [[ -e $state/join.done ]]; then
+  log 'the node has already joined'
+  exit 0
+fi
+if [[ -e $state/join.started ]]; then
+  log 'a previous join did not finish: resetting it'
+  kubeadm reset --force --cri-socket "$criSocket" || true
+fi
+touch "$state/join.started"
+
+# The same preflight checks as mls-cluster-init ignores, for the same reasons.
+# The kubelet's settings (systemd cgroups, KubeletInUserNamespace) come from the
+# cluster's kubelet configuration, which the control plane's init wrote.
+cat > "$state/kubeadm-join.yaml" << CONFIG
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: JoinConfiguration
+discovery:
+  bootstrapToken:
+    apiServerEndpoint: $endpoint
+    token: $token
+    caCertHashes:
+      - $hash
+nodeRegistration:
+  criSocket: $criSocket
+  imagePullPolicy: IfNotPresent
+  ignorePreflightErrors:
+    - Swap
+    - SystemVerification
+    - FileContent--proc-sys-net-bridge-bridge-nf-call-iptables
+CONFIG
+log "kubeadm join $endpoint"
+kubeadm join --config "$state/kubeadm-join.yaml"
+touch "$state/join.done"
+log 'done'
