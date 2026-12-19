@@ -64,6 +64,12 @@ jobs:
       # can only be checked for syntax.
       - name: Check the three-node harness parses
         run: bash -n kubernetes-node/tests/three-node-smoke.sh
+      # The qualification template lists exactly the checks the image has.
+      - name: Check the qualification template matches the checks
+        run: |
+          docker run --rm --network none --cap-drop ALL --entrypoint kubernetes-node-qualify kubernetes-node-test:latest list | cut -f1 > /tmp/checks
+          sed -n '/^| Check | Proves/,/^$/p' kubernetes-node/qualification/results-template.md | sed 1,2d | cut -d'|' -f2 | tr -d ' ' | grep . > /tmp/template-checks
+          diff /tmp/checks /tmp/template-checks
       - name: Authenticate for main publication
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

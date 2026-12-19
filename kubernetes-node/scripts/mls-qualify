@@ -1,0 +1,289 @@
+#!/bin/bash
+# kubernetes-node-qualify: records, on the node it runs on, which guest-kernel and
+# runtime features of the CKA/CKS curriculum work there. It is for the real target
+# (a Sysbox Pod on the Kata guest kernel, on the AWS Intel pool): every result is
+# what this node did when asked, never an inference from a tool being installed.
+#
+#   kubernetes-node-qualify list              the check ids and what each proves
+#   kubernetes-node-qualify run [id...]       run all checks, or the named ones
+#
+# Needs a running control-plane node (run it in the Pod: `mls-wait-cluster` first)
+# and, for the cilium checks, a Pod that was started with /etc/mls/cni = cilium.
+# Output: one JSON line per check on stdout ({id, status, detail}), a Markdown table
+# in $MLS_QUALIFY_OUT (default /tmp/qualification.md). Status is PASS, FAIL or SKIP
+# (a prerequisite is absent: the reason is in detail). Exit status: 0 no check
+# failed, 1 a check failed, 2 bad usage. Nothing here changes the node beyond a
+# namespace (mls-qualify), a RuntimeClass and two profile files, all removed at the end.
+set -uo pipefail
+
+export KUBECONFIG=${KUBECONFIG:-/root/.kube/config}
+ns=mls-qualify
+out=${MLS_QUALIFY_OUT:-/tmp/qualification.md}
+[[ -r /etc/mls/node.env ]] && { set -a; . /etc/mls/node.env; set +a; }
+PAUSE_IMAGE=${PAUSE_IMAGE:-registry.k8s.io/pause:3.10.1}
+declare -A about=(
+  [provenance]='kernel, architecture, user namespace, tool and Kubernetes versions of this node'
+  [offline-inputs]='nothing was pulled from a registry at boot: every image came from the baked tarballs'
+  [apparmor-kernel]='AppArmor is enabled in the guest kernel and a profile can be loaded with apparmor_parser'
+  [apparmor-pod]='a Pod with an AppArmor Localhost profile starts and the profile is attached (needs containerd to allow AppArmor)'
+  [seccomp-kernel]='the kernel applies a seccomp filter to a process (systemd SystemCallFilter blocks a syscall)'
+  [seccomp-pod]='kubelet and containerd apply a Localhost seccomp profile to a Pod (an unknown profile is refused)'
+  [falco]='Falco with the modern eBPF probe loads on this kernel and its rule fires on an event'
+  [gvisor]='a Pod with the runsc RuntimeClass starts and runs under gVisor'
+  [cilium-agent]='the Cilium agent and operator are Ready and the node is Ready on Cilium (cni=cilium)'
+  [cilium-policy]='a NetworkPolicy makes Cilium enforce ingress on the selected Pod'
+)
+order=(provenance offline-inputs apparmor-kernel apparmor-pod seccomp-kernel seccomp-pod falco gvisor cilium-agent cilium-policy)
+
+usage() { echo 'usage: kubernetes-node-qualify list | run [check-id...]' >&2; exit 2; }
+cmd=${1:-}; shift || true
+case "$cmd" in
+  list) for id in "${order[@]}"; do printf '%s\t%s\n' "$id" "${about[$id]}"; done; exit 0 ;;
+  run) ;;
+  *) usage ;;
+esac
+selected=("$@")
+for id in "${selected[@]}"; do [[ -n ${about[$id]:-} ]] || { echo "unknown check: $id" >&2; usage; }; done
+[[ ${#selected[@]} == 0 ]] && selected=("${order[@]}")
+
+results=()
+failed=0
+record() { # id status detail
+  local line
+  line=$(jq -nc --arg id "$1" --arg status "$2" --arg detail "$3" '{id: $id, status: $status, detail: $detail}')
+  results+=("$line")
+  echo "$line"
+  [[ $2 == FAIL ]] && failed=1
+  return 0
+}
+k() { kubectl --request-timeout=30s "$@"; }
+need_cluster() { k get nodes > /dev/null 2>&1; }
+cni() { local c=flannel; [[ -s /etc/mls/cni ]] && c=$(tr -d '[:space:]' < /etc/mls/cni); echo "$c"; }
+
+# pod_phase <name> <seconds>: wait until a Pod is Running (0) or the time is up (1).
+pod_running() {
+  local i
+  for ((i = 0; i < $2; i += 2)); do
+    [[ $(k -n "$ns" get pod "$1" -o jsonpath='{.status.phase}' 2> /dev/null) == Running ]] && return 0
+    sleep 2
+  done
+  return 1
+}
+# pod_spec <name> <extra spec yaml, indented by 2> <container extra yaml, indented by 6>
+pod_spec() {
+  cat << POD
+apiVersion: v1
+kind: Pod
+metadata: {name: $1, namespace: $ns}
+spec:
+  tolerations: [{operator: Exists}]
+$2
+  containers:
+    - name: c
+      image: $PAUSE_IMAGE
+      imagePullPolicy: IfNotPresent
+$3
+POD
+}
+
+check_provenance() {
+  local detail
+  detail=$(jq -nc \
+    --arg kernel "$(uname -r)" --arg arch "$(uname -m)" --arg virt "$(systemd-detect-virt 2> /dev/null || true)" \
+    --arg uidmap "$(tr -s ' ' < /proc/self/uid_map | tr '\n' ';')" --arg btf "$([[ -r /sys/kernel/btf/vmlinux ]] && echo present || echo absent)" \
+    --arg k8s "${K8S_VERSION:-}" --arg falco "${FALCO_VERSION:-}" --arg runsc "${GVISOR_RELEASE:-}" --arg cilium "${CILIUM_VERSION:-}" \
+    --arg cni "$(cni)" --arg cgroup "$(stat -f -c %T /sys/fs/cgroup)" \
+    '{kernel: $kernel, arch: $arch, virt: $virt, uid_map: $uidmap, btf: $btf, cgroup: $cgroup, kubernetes: $k8s, falco: $falco, gvisor: $runsc, cilium: $cilium, cni: $cni}')
+  record provenance PASS "$detail"
+}
+
+check_offline_inputs() {
+  local pulls
+  need_cluster || { record offline-inputs SKIP 'no cluster'; return; }
+  # containerd logs a PullImage for every image it fetches from a registry; the
+  # baked tarballs are imported, not pulled.
+  pulls=$(journalctl -u containerd --no-pager 2> /dev/null | grep -c 'PullImage' || true)
+  if [[ ${pulls:-0} == 0 && $(crictl images -o json | jq '.images | length') -ge 16 ]]; then
+    record offline-inputs PASS "no PullImage in containerd's journal; $(crictl images -o json | jq '.images | length') images present"
+  else
+    record offline-inputs FAIL "containerd pulled $pulls image(s) or fewer than 16 images are present"
+  fi
+}
+
+check_apparmor_kernel() {
+  local enabled profile=/tmp/mls-qualify-aa
+  enabled=$(cat /sys/module/apparmor/parameters/enabled 2> /dev/null || echo absent)
+  if [[ $enabled != Y ]]; then
+    record apparmor-kernel FAIL "AppArmor is not enabled in the guest kernel (/sys/module/apparmor/parameters/enabled: $enabled)"
+    return
+  fi
+  cat > "$profile" << 'PROFILE'
+#include <tunables/global>
+profile mls-qualify flags=(attach_disconnected) {
+  #include <abstractions/base>
+  file,
+  deny /tmp/mls-qualify-denied w,
+}
+PROFILE
+  if err=$(apparmor_parser -r "$profile" 2>&1) && grep -q '^mls-qualify ' /sys/kernel/security/apparmor/profiles 2> /dev/null; then
+    record apparmor-kernel PASS 'enabled, and a profile loaded and is listed in securityfs'
+    apparmor_parser -R "$profile" > /dev/null 2>&1 || true
+  else
+    record apparmor-kernel FAIL "enabled, but a profile cannot be loaded: ${err:-not listed in securityfs}"
+  fi
+  rm -f "$profile"
+}
+
+check_apparmor_pod() {
+  need_cluster || { record apparmor-pod SKIP 'no cluster'; return; }
+  if grep -q 'disable_apparmor = true' /etc/containerd/config.toml; then
+    record apparmor-pod SKIP 'containerd has disable_apparmor = true (the image default): the Pod path is closed by configuration, not by the kernel; set it to false to qualify'
+    return
+  fi
+  local profile=/tmp/mls-qualify-aa
+  printf '%s\n' '#include <tunables/global>' 'profile mls-qualify-pod flags=(attach_disconnected,mediate_deleted) { #include <abstractions/base> file, }' > "$profile"
+  apparmor_parser -r "$profile" 2> /dev/null || { record apparmor-pod FAIL 'the profile does not load'; return; }
+  k create namespace "$ns" > /dev/null 2>&1 || true
+  pod_spec aa '  securityContext: {appArmorProfile: {type: Localhost, localhostProfile: mls-qualify-pod}}' '' | k apply -f - > /dev/null
+  if pod_running aa 90; then
+    record apparmor-pod PASS 'the Pod runs with the Localhost AppArmor profile'
+  else
+    record apparmor-pod FAIL "the Pod does not start: $(k -n "$ns" describe pod aa | grep -iE 'apparmor|Error' | head -n 2 | tr '\n' ' ')"
+  fi
+  k -n "$ns" delete pod aa --wait=false > /dev/null 2>&1 || true
+  apparmor_parser -R "$profile" > /dev/null 2>&1 || true
+  rm -f "$profile"
+}
+
+check_seccomp_kernel() {
+  local code
+  if ! grep -q '^Seccomp:' /proc/self/status; then
+    record seccomp-kernel FAIL 'the kernel has no seccomp (no Seccomp line in /proc/self/status)'
+    return
+  fi
+  code=0
+  systemd-run --quiet --wait --collect --pipe -p SystemCallFilter='~uname' -p SystemCallErrorNumber=EPERM uname > /dev/null 2>&1 || code=$?
+  if [[ $code != 0 ]]; then
+    record seccomp-kernel PASS "a filtered uname is refused (exit $code); an unfiltered one works: $(uname -s)"
+  else
+    record seccomp-kernel FAIL 'systemd could not apply a seccomp filter: the filtered uname ran'
+  fi
+}
+
+check_seccomp_pod() {
+  need_cluster || { record seccomp-pod SKIP 'no cluster'; return; }
+  local dir=/var/lib/kubelet/seccomp/profiles
+  install -d "$dir"
+  printf '{"defaultAction":"SCMP_ACT_ALLOW"}\n' > "$dir/mls-qualify.json"
+  k create namespace "$ns" > /dev/null 2>&1 || true
+  pod_spec sc-ok '  securityContext: {seccompProfile: {type: Localhost, localhostProfile: profiles/mls-qualify.json}}' '' | k apply -f - > /dev/null
+  pod_spec sc-missing '  securityContext: {seccompProfile: {type: Localhost, localhostProfile: profiles/does-not-exist.json}}' '' | k apply -f - > /dev/null
+  if pod_running sc-ok 90 && ! pod_running sc-missing 20; then
+    record seccomp-pod PASS 'a Pod with an existing Localhost profile runs; one with a missing profile is refused'
+  else
+    record seccomp-pod FAIL "ok-pod phase $(k -n "$ns" get pod sc-ok -o jsonpath='{.status.phase}' 2> /dev/null), missing-profile pod phase $(k -n "$ns" get pod sc-missing -o jsonpath='{.status.phase}' 2> /dev/null)"
+  fi
+  k -n "$ns" delete pod sc-ok sc-missing --wait=false > /dev/null 2>&1 || true
+  rm -f "$dir/mls-qualify.json"
+}
+
+check_falco() {
+  local rules=/tmp/mls-qualify-falco.yaml log=/tmp/mls-qualify-falco.log
+  cat > "$rules" << 'RULES'
+- rule: mls qualify marker file opened
+  desc: the qualification opens a marker file
+  condition: evt.type in (open, openat, openat2) and evt.dir = < and fd.name = /tmp/mls-qualify-marker
+  output: "marker opened (proc=%proc.name file=%fd.name)"
+  priority: WARNING
+RULES
+  timeout 40 falco -o engine.kind=modern_ebpf -o json_output=true -o log_stderr=true -o log_level=info -o stdout_output.enabled=true \
+    -c /etc/falco/falco.yaml -r "$rules" > "$log" 2>&1 &
+  local pid=$! i
+  for i in $(seq 20); do
+    grep -q 'Starting health webserver\|Loaded event sources\|Enabled rules' "$log" 2> /dev/null && break
+    kill -0 "$pid" 2> /dev/null || break
+    sleep 1
+  done
+  sleep 3
+  : > /tmp/mls-qualify-marker; cat /tmp/mls-qualify-marker; rm -f /tmp/mls-qualify-marker
+  sleep 4
+  if grep -q 'mls qualify marker file opened' "$log"; then
+    record falco PASS 'the modern eBPF probe loaded and the rule fired'
+  else
+    record falco FAIL "the rule did not fire; falco said: $(grep -iE 'error|fail|unable|not supported|btf|permission' "$log" | head -n 3 | tr '\n' ' ')"
+  fi
+  kill "$pid" 2> /dev/null; wait "$pid" 2> /dev/null
+  rm -f "$rules" "$log"
+}
+
+check_gvisor() {
+  need_cluster || { record gvisor SKIP 'no cluster'; return; }
+  k create namespace "$ns" > /dev/null 2>&1 || true
+  printf 'apiVersion: node.k8s.io/v1\nkind: RuntimeClass\nmetadata: {name: mls-qualify-gvisor}\nhandler: runsc\n' | k apply -f - > /dev/null
+  pod_spec gv '  runtimeClassName: mls-qualify-gvisor' '' | k apply -f - > /dev/null
+  if pod_running gv 120; then
+    # The sandbox's runtime as containerd reports it.
+    local rt
+    rt=$(crictl pods --name gv -o json 2> /dev/null | jq -r '.items[0].runtimeHandler // empty')
+    if [[ $rt == runsc ]] && pgrep -f 'runsc' > /dev/null; then
+      record gvisor PASS "the Pod runs with runtime handler $rt (a runsc process exists)"
+    else
+      record gvisor FAIL "the Pod runs, but its runtime handler is '${rt:-unknown}' or no runsc process exists"
+    fi
+  else
+    record gvisor FAIL "the Pod does not start: $(k -n "$ns" describe pod gv | grep -iE 'runsc|Failed|Error' | head -n 2 | tr '\n' ' ')"
+  fi
+  k -n "$ns" delete pod gv --wait=false > /dev/null 2>&1 || true
+  k delete runtimeclass mls-qualify-gvisor > /dev/null 2>&1 || true
+}
+
+check_cilium_agent() {
+  need_cluster || { record cilium-agent SKIP 'no cluster'; return; }
+  [[ $(cni) == cilium ]] || { record cilium-agent SKIP "this node started with cni=$(cni): start the Pod with /etc/mls/cni = cilium"; return; }
+  if k -n kube-system rollout status daemonset/cilium --timeout=60s > /dev/null 2>&1 \
+    && k -n kube-system rollout status deployment/cilium-operator --timeout=60s > /dev/null 2>&1 \
+    && [[ $(k -n kube-system exec ds/cilium -- cilium-dbg status --brief 2> /dev/null) == OK ]]; then
+    record cilium-agent PASS 'cilium and cilium-operator are Ready and `cilium-dbg status --brief` is OK'
+  else
+    record cilium-agent FAIL "the agent is not healthy: $(k -n kube-system get pods -l k8s-app=cilium --no-headers 2> /dev/null | tr -s ' ' | head -n 2 | tr '\n' ';') $(k -n kube-system logs ds/cilium --tail=3 2> /dev/null | tr '\n' ' ')"
+  fi
+}
+
+check_cilium_policy() {
+  need_cluster || { record cilium-policy SKIP 'no cluster'; return; }
+  [[ $(cni) == cilium ]] || { record cilium-policy SKIP "this node started with cni=$(cni)"; return; }
+  k create namespace "$ns" > /dev/null 2>&1 || true
+  pod_spec np '' '' | sed 's/^metadata: {name: np, namespace: '"$ns"'}/metadata: {name: np, namespace: '"$ns"', labels: {app: np}}/' | k apply -f - > /dev/null
+  printf 'apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata: {name: deny-ingress, namespace: %s}\nspec:\n  podSelector: {matchLabels: {app: np}}\n  policyTypes: [Ingress]\n' "$ns" | k apply -f - > /dev/null
+  if ! pod_running np 90; then
+    record cilium-policy FAIL 'the test Pod does not start'
+  else
+    sleep 5
+    local mode
+    # Cilium lists the Pod's endpoint with its ingress enforcement.
+    mode=$(k -n kube-system exec ds/cilium -- cilium-dbg endpoint list -o json 2> /dev/null \
+      | jq -r --arg ns "$ns" '[.[] | select(.status.identity.labels | any(. == "k8s:io.kubernetes.pod.namespace=" + $ns)) | .status.policy.realized["policy-enabled"]] | first // "none"')
+    if [[ $mode == ingress || $mode == both ]]; then
+      record cilium-policy PASS "Cilium enforces ingress policy on the Pod (policy-enabled: $mode); connectivity is not exercised (no shell image is baked in)"
+    else
+      record cilium-policy FAIL "the Pod's endpoint has policy-enabled: $mode"
+    fi
+  fi
+  k -n "$ns" delete pod np networkpolicy/deny-ingress --wait=false > /dev/null 2>&1 || true
+}
+
+for id in "${selected[@]}"; do
+  echo "== $id: ${about[$id]}" >&2
+  "check_${id//-/_}"
+done
+k delete namespace "$ns" --wait=false > /dev/null 2>&1 || true
+
+{
+  echo '| Check | Status | Detail |'
+  echo '| --- | --- | --- |'
+  for line in "${results[@]}"; do
+    jq -r '"| \(.id) | \(.status) | \(.detail | gsub("[|\n]"; " ")) |"' <<< "$line"
+  done
+} > "$out"
+echo "written: $out" >&2
+exit $failed
