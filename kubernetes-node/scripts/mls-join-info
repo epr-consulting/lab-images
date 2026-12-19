@@ -1,0 +1,12 @@
+#!/bin/bash
+# mls-join-info: on the control plane, print "<host:port> <token> <ca-cert-hash>"
+# for mls-join-worker, with a fresh token that lives for one hour. Exit status: 0,
+# or 1 when there is no cluster yet.
+set -euo pipefail
+[[ -r /etc/kubernetes/admin.conf ]] || { echo 'mls-join-info: this node has no cluster yet' >&2; exit 1; }
+# KUBECONFIG, not --kubeconfig: kubeadm reads the API address for the printed command from it.
+join=$(KUBECONFIG=/etc/kubernetes/admin.conf kubeadm token create --ttl 1h --print-join-command)
+# kubeadm join <host:port> --token <token> --discovery-token-ca-cert-hash sha256:<hash>
+read -r _ _ endpoint _ token _ hash <<< "$join"
+[[ $endpoint =~ :[0-9]+$ && -n $token && $hash == sha256:* ]] || { echo "mls-join-info: unexpected join command: kubeadm join ${endpoint:-} ..." >&2; exit 1; }
+echo "$endpoint $token $hash"
