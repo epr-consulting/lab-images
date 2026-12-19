@@ -6,5 +6,5 @@ set -euo pipefail
 [[ -r /etc/kubernetes/admin.conf ]] || { echo 'mls-join-info: this node has no cluster yet' >&2; exit 1; }
 join=$(kubeadm token create --ttl 1h --print-join-command --kubeconfig /etc/kubernetes/admin.conf)
 # kubeadm join <host:port> --token <token> --discovery-token-ca-cert-hash sha256:<hash>
-read -r _ endpoint _ token _ hash <<< "$join"
+read -r _ _ endpoint _ token _ hash <<< "$join"
 echo "$endpoint $token $hash"
