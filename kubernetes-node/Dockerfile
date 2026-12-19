@@ -68,6 +68,7 @@ COPY systemd/10-kubeadm.conf /usr/lib/systemd/system/kubelet.service.d/10-kubead
 COPY systemd/20-mls.conf /usr/lib/systemd/system/kubelet.service.d/20-mls.conf
 COPY --chmod=0755 scripts/mls-wait-cluster /usr/local/bin/mls-wait-cluster
 COPY --chmod=0755 scripts/mls-cluster-init /usr/local/sbin/mls-cluster-init
+COPY --chmod=0755 scripts/mls-qualify /usr/local/bin/kubernetes-node-qualify
 COPY --chmod=0755 smoke.sh /usr/local/bin/kubernetes-node-smoke
 
 # containerd's pause image is the one kubeadm expects of this version; crictl
