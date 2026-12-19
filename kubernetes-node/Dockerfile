@@ -11,7 +11,7 @@
 # digest: the same as lab-linux.
 FROM ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 AS fetch
 RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl skopeo \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl skopeo bzip2 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY download.sh versions.env pins.sha256 images.lock ./
@@ -30,7 +30,8 @@ FROM ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce
 # What a node needs beyond systemd: the commands kubeadm's preflight checks and
 # kube-proxy call (iptables, conntrack, socat, ebtables, ethtool), the tools a
 # practice machine needs (jq, vim, curl, openssl) and a shell as in lab-linux.
-# The Ubuntu image drops man pages and carries no editors; this adds neither.
+# apparmor and apparmor-utils are the CKS tooling (apparmor_parser, aa-status); what
+# the kernel lets a Pod do with them is qualified separately. The Ubuntu image drops man pages and carries no editors; this adds neither.
 # The Docker apt repository's signing key is pinned by checksum, as in the lab-linux
 # docker tier, for containerd.io (containerd and runc, one version for both
 # architectures).
@@ -41,6 +42,7 @@ RUN apt-get update \
         tar gzip xz-utils procps psmisc iproute2 iputils-ping netcat-openbsd \
         iptables conntrack socat ebtables ethtool kmod \
         jq curl openssl ca-certificates tzdata \
+        apparmor apparmor-utils \
     && curl --fail --silent --show-error --location https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc \
     && echo '1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570  /etc/apt/keyrings/docker.asc' | sha256sum -c - \
     && printf 'Types: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: noble\nComponents: stable\nArchitectures: %s\nSigned-By: /etc/apt/keyrings/docker.asc\n' "$(dpkg --print-architecture)" > /etc/apt/sources.list.d/docker.sources \
