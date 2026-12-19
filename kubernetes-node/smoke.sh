@@ -39,7 +39,7 @@ contents() {
   [[ $(readlink /sbin/init) == ../lib/systemd/systemd ]] || fail "/sbin/init is $(readlink /sbin/init)"
 
   # The tools of the machine.
-  for tool in kubeadm kubelet kubectl crictl etcdctl etcdutl ctr containerd runc jq vim curl openssl iptables conntrack socat mls-wait-cluster mls-join-worker mls-join-info \
+  for tool in kubeadm kubelet kubectl crictl etcdctl etcdutl ctr containerd runc jq vim curl openssl iptables conntrack socat mls-wait-cluster mls-join-worker mls-join-info kubernetes-node-qualify \
     kube-bench trivy falco falcoctl runsc containerd-shim-runsc-v1 apparmor_parser aa-status; do
     command -v "$tool" > /dev/null || fail "$tool is missing"
   done
@@ -116,7 +116,7 @@ contents() {
   [[ -f /etc/systemd/system/kubelet.service.d/10-kubeadm.conf || -f /usr/lib/systemd/system/kubelet.service.d/10-kubeadm.conf ]] || fail 'kubelet has no kubeadm drop-in'
   [[ ! -s /etc/machine-id ]] || fail 'The image has a machine ID'
   test -s /etc/ld.so.cache && test -s /var/lib/systemd/catalog/database || fail 'The image-time caches are missing'
-  bash -n /usr/local/sbin/mls-cluster-init && bash -n /usr/local/bin/mls-wait-cluster && bash -n /usr/local/bin/mls-join-worker && bash -n /usr/local/bin/mls-join-info
+  bash -n /usr/local/sbin/mls-cluster-init && bash -n /usr/local/bin/mls-wait-cluster && bash -n /usr/local/bin/mls-join-worker && bash -n /usr/local/bin/mls-join-info && bash -n /usr/local/bin/kubernetes-node-qualify
 
   # The image carries no cluster state, no credential and no outer cluster token.
   [[ ! -e /var/run/secrets && ! -e /run/secrets/kubernetes.io && ! -e /root/.kube && ! -e /etc/kubernetes && ! -e /var/lib/mls ]] || fail 'The image holds cluster state or secrets'
@@ -170,6 +170,14 @@ contents() {
   rc=0
   mls-join-info 2> /dev/null || rc=$?
   [[ $rc == 1 ]] || fail "mls-join-info without a cluster exits $rc, not 1"
+  # The qualification lists its checks without a cluster, and refuses an unknown one.
+  [[ $(kubernetes-node-qualify list | cut -f1 | tr '\n' ' ') == 'provenance offline-inputs apparmor-kernel apparmor-pod seccomp-kernel seccomp-pod falco gvisor cilium-agent cilium-policy ' ]] || fail 'kubernetes-node-qualify lists other checks'
+  rc=0
+  kubernetes-node-qualify run no-such-check 2> /dev/null || rc=$?
+  [[ $rc == 2 ]] || fail "kubernetes-node-qualify with an unknown check exits $rc, not 2"
+  # The Falco rule of the qualification is valid.
+  sed -n "/^- rule: mls qualify marker/,/^RULES$/p" /usr/local/bin/kubernetes-node-qualify | grep -v '^RULES$' > "$scratch/qualify-rule.yaml"
+  falco --validate "$scratch/qualify-rule.yaml" > /dev/null 2>&1 || fail 'the qualification Falco rule does not validate'
 
   { du -sh /usr /opt /var 2> /dev/null || true; } | tr '\n' ' '
   echo

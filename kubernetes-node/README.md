@@ -171,6 +171,30 @@ natively on both architectures, and none carries content:
   AppArmor tasks need another runtime. Falco's modern eBPF probe did load there and fire a rule, and seccomp
   profiles work (the recorded results are in `qualification/` of the qualification PR, #56).
 
+## Qualification of the guest kernel and runtime
+
+Tools installed are not features working. `kubernetes-node-qualify` (in the image) asks
+the node it runs on, and records one `PASS`, `FAIL` or `SKIP` with its evidence per
+check: `provenance` (kernel, architecture, user namespace, versions), `offline-inputs`
+(no registry pull at boot), `apparmor-kernel` and `apparmor-pod`, `seccomp-kernel` and
+`seccomp-pod`, `falco` (modern eBPF probe loads and a rule fires), `gvisor` (a Pod with a
+`runsc` RuntimeClass runs), and, on a Pod started with `/etc/mls/cni` = `cilium`,
+`cilium-agent` and `cilium-policy` (Cilium enforces a NetworkPolicy on a Pod's
+endpoint). Run it in a Sysbox Pod after `mls-wait-cluster`:
+
+```sh
+kubernetes-node-qualify list
+kubernetes-node-qualify run            # all checks; JSON lines on stdout, a Markdown table in /tmp/qualification.md
+kubernetes-node-qualify run falco gvisor
+```
+
+[`qualification/results-template.md`](qualification/results-template.md) is where the
+two real targets (the Kata guest kernel and the AWS Intel pool) are recorded; **every
+cell in it says `not run` until someone runs it there**. A check that cannot apply
+says `SKIP` with the reason, for example `apparmor-pod` while the image's containerd has
+`disable_apparmor = true`. Connectivity under Cilium is not exercised, because the
+image bakes no image with a shell or a network tool (a lab provides its own).
+
 ## Tests
 
 CI builds and checks the image on native AMD64 and ARM64. Pull requests build
