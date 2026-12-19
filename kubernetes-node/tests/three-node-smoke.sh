@@ -104,6 +104,8 @@ spec:
   hostUsers: false
   automountServiceAccountToken: false
   restartPolicy: Never$selector
+  tolerations:
+    - {key: mylabskills.io/dedicated, operator: Equal, value: lab, effect: NoSchedule}
   containers:
     - name: node
       image: $image
