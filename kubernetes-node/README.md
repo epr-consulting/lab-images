@@ -104,10 +104,12 @@ does not load the 0.8 GB of the other. A different value fails the unit.
 
 Cilium here is the chart's default datapath with `kubeProxyReplacement=false` and
 Kubernetes IPAM (the pod CIDR kubeadm hands each node), so kube-proxy stays. Whether
-Cilium's agent runs, and enforces a policy, inside an unprivileged Sysbox Pod is **not
-qualified by this image**; that result is recorded on the real target by the
-guest-kernel qualification (epr-consulting/lab-images#53). Until it passes, flannel
-stays the default.
+Cilium's agent runs, and enforces a policy, inside an unprivileged Sysbox Pod was tried on
+Dev's Sysbox pool on 19 December 2026 (kernel 6.8.0-155): **it does not start**. Its
+`mount-bpf-fs` init container cannot mount bpffs in the Pod's user namespace (`mount:
+/sys/fs/bpf: permission denied`) and the node stays NotReady. So Cilium is baked in and
+selectable, but cannot be used on Sysbox as it is; flannel stays the default, and the
+Kata and AWS Intel targets are still to be tried (epr-consulting/lab-images#53).
 
 ## The CKS tools
 
@@ -124,10 +126,14 @@ natively on both architectures, and none carries content:
   installed; Falco's modern eBPF probe is part of the binary, and whether the guest kernel
   can load it is qualified in epr-consulting/lab-images#53.
 - **gVisor**: `runsc`, `containerd-shim-runsc-v1` and their helpers. containerd has the
-  `runsc` runtime registered; the learner creates the `RuntimeClass`.
+  `runsc` runtime registered; the learner creates the `RuntimeClass`. On Dev's Sysbox pool a `runsc` Pod
+  does not start (`loading device filter: operation not permitted`: runsc cannot load its device-cgroup eBPF
+  filter in the user namespace), so it needs another runtime.
 - **AppArmor tooling** (`apparmor_parser`, `aa-status`). The kernel decides whether a
   profile can be loaded; containerd's `disable_apparmor = true` stays, as in the Pod there
-  is none (qualified in #53).
+  is none. On Dev's Sysbox pool a profile cannot even be loaded in the Pod (no AppArmor interface), so
+  AppArmor tasks need another runtime. Falco's modern eBPF probe did load there and fire a rule, and seccomp
+  profiles work (the recorded results are in `qualification/` of the qualification PR, #56).
 
 ## Tests
 
