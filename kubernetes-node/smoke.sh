@@ -3,6 +3,11 @@
 #   kubernetes-node-smoke contents   what the image holds, without privileges
 #   kubernetes-node-smoke runtime    the running node (a Sysbox Pod, systemd as PID 1)
 #   kubernetes-node-smoke upgrade    runtime, then kubeadm upgrade apply to the staged version
+# The three-node smoke (tests/three-node-smoke.sh) drives these on a cluster of Pods:
+#   kubernetes-node-smoke nodes <n> [version]   n nodes Ready, all of one version
+#   kubernetes-node-smoke upgrade-control-plane the upgrade of this control plane
+#   kubernetes-node-smoke upgrade-node          the upgrade of a joined node (after the control plane)
+#   kubernetes-node-smoke kube-bench            kube-bench on this node, results as JSON
 # `contents` runs in CI under `--network none --cap-drop ALL`. `runtime` and
 # `upgrade` need the Pod's contract (Sysbox, hostUsers: false); CI cannot run
 # them, and they must never be run in a privileged runc container. `upgrade`
@@ -34,7 +39,7 @@ contents() {
   [[ $(readlink /sbin/init) == ../lib/systemd/systemd ]] || fail "/sbin/init is $(readlink /sbin/init)"
 
   # The tools of the machine.
-  for tool in kubeadm kubelet kubectl crictl etcdctl etcdutl ctr containerd runc jq vim curl openssl iptables conntrack socat mls-wait-cluster \
+  for tool in kubeadm kubelet kubectl crictl etcdctl etcdutl ctr containerd runc jq vim curl openssl iptables conntrack socat mls-wait-cluster mls-join-worker mls-join-info \
     kube-bench trivy falco falcoctl runsc containerd-shim-runsc-v1 apparmor_parser aa-status; do
     command -v "$tool" > /dev/null || fail "$tool is missing"
   done
@@ -111,7 +116,7 @@ contents() {
   [[ -f /etc/systemd/system/kubelet.service.d/10-kubeadm.conf || -f /usr/lib/systemd/system/kubelet.service.d/10-kubeadm.conf ]] || fail 'kubelet has no kubeadm drop-in'
   [[ ! -s /etc/machine-id ]] || fail 'The image has a machine ID'
   test -s /etc/ld.so.cache && test -s /var/lib/systemd/catalog/database || fail 'The image-time caches are missing'
-  bash -n /usr/local/sbin/mls-cluster-init && bash -n /usr/local/bin/mls-wait-cluster
+  bash -n /usr/local/sbin/mls-cluster-init && bash -n /usr/local/bin/mls-wait-cluster && bash -n /usr/local/bin/mls-join-worker && bash -n /usr/local/bin/mls-join-info
 
   # The image carries no cluster state, no credential and no outer cluster token.
   [[ ! -e /var/run/secrets && ! -e /run/secrets/kubernetes.io && ! -e /root/.kube && ! -e /etc/kubernetes && ! -e /var/lib/mls ]] || fail 'The image holds cluster state or secrets'
@@ -142,6 +147,29 @@ contents() {
   rc=0
   mls-wait-cluster soon 2> /dev/null || rc=$?
   [[ $rc == 2 ]] || fail "mls-wait-cluster with a bad argument exits $rc, not 2"
+
+  # mls-join-worker refuses bad arguments and a node that is not a worker, without
+  # touching anything. (Joining itself needs a cluster: tests/three-node-smoke.sh.)
+  good_token=abcdef.0123456789abcdef
+  good_hash=sha256:$(printf '0%.0s' $(seq 64))
+  rc=0
+  mls-join-worker 2> /dev/null || rc=$?
+  [[ $rc == 2 ]] || fail "mls-join-worker without arguments exits $rc, not 2"
+  rc=0
+  mls-join-worker 10.0.0.1 "$good_token" "$good_hash" 2> /dev/null || rc=$?
+  [[ $rc == 2 ]] || fail "mls-join-worker with an endpoint without a port exits $rc, not 2"
+  rc=0
+  mls-join-worker 10.0.0.1:6443 token "$good_hash" 2> /dev/null || rc=$?
+  [[ $rc == 2 ]] || fail "mls-join-worker with a bad token exits $rc, not 2"
+  rc=0
+  mls-join-worker 10.0.0.1:6443 "$good_token" sha256:abc 2> /dev/null || rc=$?
+  [[ $rc == 2 ]] || fail "mls-join-worker with a bad hash exits $rc, not 2"
+  rc=0
+  mls-join-worker 10.0.0.1:6443 "$good_token" "$good_hash" 2> /dev/null || rc=$?
+  [[ $rc == 1 ]] || fail "mls-join-worker on a control-plane node exits $rc, not 1"
+  rc=0
+  mls-join-info 2> /dev/null || rc=$?
+  [[ $rc == 1 ]] || fail "mls-join-info without a cluster exits $rc, not 1"
 
   { du -sh /usr /opt /var 2> /dev/null || true; } | tr '\n' ' '
   echo
@@ -184,26 +212,81 @@ runtime() {
   echo 'kubernetes-node-smoke runtime: ok'
 }
 
-# What the learner does: swap the staged binaries in and upgrade the cluster.
-upgrade() {
-  runtime
+# What the learner does on the control plane: swap the staged binaries in and
+# upgrade the cluster. This node's name is its hostname.
+upgrade_control_plane() {
+  export KUBECONFIG=/root/.kube/config
   staged=/opt/upgrade/$K8S_UPGRADE_VERSION
   install -m 0755 "$staged/kubeadm" "$staged/kubelet" "$staged/kubectl" /usr/bin/
   kubeadm upgrade apply "$K8S_UPGRADE_VERSION" --yes
   systemctl daemon-reload
   systemctl restart kubelet
   for _ in $(seq 60); do
-    [[ $(kubectl get nodes -o jsonpath='{.items[0].status.nodeInfo.kubeletVersion}') == "$K8S_UPGRADE_VERSION" ]] && break
+    [[ $(kubectl get node "$(hostname)" -o jsonpath='{.status.nodeInfo.kubeletVersion}') == "$K8S_UPGRADE_VERSION" ]] && break
     sleep 5
   done
   mls-wait-cluster 300
   [[ $(kubectl version -o json | jq -r .serverVersion.gitVersion) == "$K8S_UPGRADE_VERSION" ]] || fail 'The API server was not upgraded'
+}
+
+# What the learner does on a joined node, after the control plane: the staged
+# kubeadm and kubelet, `kubeadm upgrade node`, a kubelet restart.
+upgrade_node() {
+  staged=/opt/upgrade/$K8S_UPGRADE_VERSION
+  install -m 0755 "$staged/kubeadm" "$staged/kubelet" "$staged/kubectl" /usr/bin/
+  kubeadm upgrade node
+  systemctl daemon-reload
+  systemctl restart kubelet
+  for _ in $(seq 60); do
+    [[ $(kubelet --version) == "Kubernetes $K8S_UPGRADE_VERSION" ]] && systemctl is-active --quiet kubelet && return 0
+    sleep 2
+  done
+  fail 'The kubelet is not running the upgrade version'
+}
+
+upgrade() {
+  runtime
+  upgrade_control_plane
   echo 'kubernetes-node-smoke upgrade: ok'
+}
+
+# On the control plane: <n> nodes, all Ready, all running <version> (the cluster's
+# version unless given).
+nodes() {
+  local want=${1:?usage: kubernetes-node-smoke nodes <n> [version]} version=${2:-$K8S_VERSION}
+  export KUBECONFIG=/root/.kube/config
+  local ready=0
+  for _ in $(seq 90); do
+    ready=$(kubectl get nodes -o json | jq --arg v "$version" '[.items[] | select(.status.nodeInfo.kubeletVersion == $v and any(.status.conditions[]; .type == "Ready" and .status == "True"))] | length')
+    [[ $ready == "$want" && $(kubectl get nodes -o name | wc -l) == "$want" ]] && break
+    sleep 2
+  done
+  [[ $ready == "$want" ]] || fail "$ready of $want nodes are Ready at $version"
+  echo "kubernetes-node-smoke nodes: $want Ready at $version"
+}
+
+# kube-bench runs on the node it is given, with the pinned benchmark definitions.
+# Whether the cluster passes the CIS benchmark is not what this checks (a default
+# kubeadm cluster does not pass all of it): that the tool runs here and reports
+# results is. The totals go to stdout as JSON.
+bench() {
+  local targets=node
+  [[ -e /etc/kubernetes/manifests/kube-apiserver.yaml ]] && targets=master,etcd,controlplane,policies,node
+  export KUBECONFIG=/root/.kube/config
+  kube-bench run --targets "$targets" --config-dir /etc/kube-bench/cfg --config /etc/kube-bench/cfg/config.yaml --json > "$scratch/bench.json" 2> "$scratch/bench.err" \
+    || { cat "$scratch/bench.err" >&2; fail 'kube-bench did not run'; }
+  jq -e '.Totals and (.Controls | length > 0)' "$scratch/bench.json" > /dev/null || fail 'kube-bench wrote no results'
+  jq -c --arg targets "$targets" '{targets: $targets, totals: .Totals}' "$scratch/bench.json"
+  echo 'kubernetes-node-smoke kube-bench: ok'
 }
 
 case "${1:-}" in
   contents) contents ;;
   runtime) runtime ;;
   upgrade) upgrade ;;
-  *) echo 'usage: kubernetes-node-smoke contents|runtime|upgrade' >&2; exit 2 ;;
+  upgrade-control-plane) upgrade_control_plane ;;
+  upgrade-node) upgrade_node ;;
+  nodes) shift; nodes "$@" ;;
+  kube-bench) bench ;;
+  *) echo 'usage: kubernetes-node-smoke contents|runtime|upgrade|nodes|upgrade-control-plane|upgrade-node|kube-bench' >&2; exit 2 ;;
 esac

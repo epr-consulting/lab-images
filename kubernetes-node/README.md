@@ -92,6 +92,33 @@ has the learner follow the kubeadm procedure: copy the binaries from
 `kubeadm upgrade apply v1.36.7`, restart the kubelet. Its images are already in
 containerd. The staged directory is not on the `PATH` and not a lab.
 
+## More than one node
+
+The same image is a worker. A Pod's builder writes `worker` to `/etc/mls/role`
+(default `control-plane`) before first boot, like `/etc/mls/cni`; `mls-cluster-init`
+then only imports the images and exits, so the unit is active and the worker waits.
+On the control plane, `mls-join-info` prints `<host:port> <token> <ca-cert-hash>` (a
+fresh token, valid for one hour); on each worker, `mls-join-worker <host:port> <token>
+<hash>` runs `kubeadm join` (the same ignored preflight checks as the init; the
+kubelet settings come from the cluster's own kubelet configuration) and is idempotent
+like the init. The workers need the control plane's API server (port 6443) on the Pod
+network and no registry.
+
+`tests/three-node-smoke.sh` is the harness: it starts one control plane and two workers
+as Sysbox Pods in a namespace of its own, joins them, runs a workload and kube-bench on
+every node, upgrades the control plane and then the workers, and writes a Markdown
+result with the times (time to three Ready nodes against the 120 s target of
+epr-consulting/workspace#71). It needs a cluster with the `sysbox-runc` RuntimeClass
+and a pinned image digest:
+
+```sh
+IMAGE=ghcr.io/epr-consulting/lab-kubernetes-node@sha256:<digest> CNI=flannel tests/three-node-smoke.sh result.md
+```
+
+**It has not been run against Sysbox**: CI cannot provide Sysbox, and CI only checks
+that the script parses and its Pod manifests are valid YAML. The result file it writes is
+what shows a run, with the date, the image and the cluster.
+
 ## The pod network and NetworkPolicy
 
 flannel connects the pods and masquerades their traffic, but it does not implement
@@ -152,7 +179,8 @@ kubeadm deploys, the baked images against `kubeadm config images list` of both
 versions, the containerd settings with `containerd config dump`, the unit files with
 `systemd-analyze verify`, that nothing carries cluster state or a token, and
 `mls-wait-cluster` against a stub `kubectl` (Ready, not Ready, no nodes, no
-kubeconfig, bad argument).
+kubeconfig, bad argument), and `mls-join-worker` and `mls-join-info` against bad arguments and a node that
+has no cluster or is not a worker.
 
 `kubernetes-node-smoke runtime` and `kubernetes-node-smoke upgrade` check the
 running node and the whole upgrade, and need a Sysbox Pod (`hostUsers: false`);
