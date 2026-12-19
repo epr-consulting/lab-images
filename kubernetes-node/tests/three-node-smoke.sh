@@ -139,13 +139,13 @@ join_workers() {
 
 workload() {
   local pod_node
-  in_pod cp kubectl --kubeconfig /root/.kube/config create deployment mls-spread --image=registry.k8s.io/pause:3.10.1 --replicas=4 || return 1
-  in_pod cp kubectl --kubeconfig /root/.kube/config set resources deployment mls-spread --requests=cpu=10m || return 1
-  in_pod cp kubectl --kubeconfig /root/.kube/config rollout status deployment/mls-spread --timeout=180s || return 1
-  pod_node=$(in_pod cp kubectl --kubeconfig /root/.kube/config get pods -l app=mls-spread -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' | sort -u | wc -l)
+  in_pod cp env KUBECONFIG=/root/.kube/config kubectl create deployment mls-spread --image=registry.k8s.io/pause:3.10.1 --replicas=4 || return 1
+  in_pod cp env KUBECONFIG=/root/.kube/config kubectl set resources deployment mls-spread --requests=cpu=10m || return 1
+  in_pod cp env KUBECONFIG=/root/.kube/config kubectl rollout status deployment/mls-spread --timeout=180s || return 1
+  pod_node=$(in_pod cp env KUBECONFIG=/root/.kube/config kubectl get pods -l app=mls-spread -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' | sort -u | wc -l)
   echo "pods run on $pod_node nodes"
   [[ $pod_node -ge 2 ]] || return 1
-  in_pod cp kubectl --kubeconfig /root/.kube/config delete deployment mls-spread --wait=true
+  in_pod cp env KUBECONFIG=/root/.kube/config kubectl delete deployment mls-spread --wait=true
 }
 
 bench_all() {
@@ -156,7 +156,7 @@ bench_all() {
 }
 
 upgrade_all() {
-  local pod kc=(kubectl --kubeconfig /root/.kube/config) upgrade_version
+  local pod kc=(env KUBECONFIG=/root/.kube/config kubectl) upgrade_version
   upgrade_version=$(in_pod cp bash -c '. /etc/mls/node.env; echo $K8S_UPGRADE_VERSION') || return 1
   in_pod cp kubernetes-node-smoke upgrade-control-plane || return 1
   for pod in w1 w2; do

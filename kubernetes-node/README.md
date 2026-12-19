@@ -115,9 +115,18 @@ and a pinned image digest:
 IMAGE=ghcr.io/epr-consulting/lab-kubernetes-node@sha256:<digest> CNI=flannel tests/three-node-smoke.sh result.md
 ```
 
-**It has not been run against Sysbox**: CI cannot provide Sysbox, and CI only checks
-that the script parses and its Pod manifests are valid YAML. The result file it writes is
-what shows a run, with the date, the image and the cluster.
+It ran on Dev's Sysbox pool on 19 December 2026 (see below). CI cannot provide Sysbox and
+only checks that the script parses; the result file it writes is what shows a run, with
+the date, the image and the cluster. The Pods tolerate the pool's
+`mylabskills.io/dedicated=lab` taint.
+
+**Dev run, flannel, 19 Dec 2026** (Hetzner CPX42, kernel 6.8.0-155, image already on the
+node): boot, join, a workload spread over three nodes, kube-bench on every node and the
+upgrade of all three to v1.36.7 passed; three Ready nodes 53 s after applying the Pods.
+Two things a learner needs: `kubeadm upgrade apply` and `kubeadm upgrade node` need
+`--ignore-preflight-errors=SystemVerification` in this Pod (kubeadm cannot read the host
+kernel configuration, the check `mls-cluster-init` ignores too), and kube-bench is given
+the Kubernetes version from the kubelet because a worker has no kubeconfig to ask.
 
 ## The pod network and NetworkPolicy
 

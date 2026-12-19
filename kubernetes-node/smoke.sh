@@ -218,7 +218,9 @@ upgrade_control_plane() {
   export KUBECONFIG=/root/.kube/config
   staged=/opt/upgrade/$K8S_UPGRADE_VERSION
   install -m 0755 "$staged/kubeadm" "$staged/kubelet" "$staged/kubectl" /usr/bin/
-  kubeadm upgrade apply "$K8S_UPGRADE_VERSION" --yes
+  # SystemVerification: kubeadm cannot read the host's kernel configuration from a Pod
+  # (the same preflight check mls-cluster-init ignores), so the learner passes it too.
+  kubeadm upgrade apply "$K8S_UPGRADE_VERSION" --yes --ignore-preflight-errors=SystemVerification
   systemctl daemon-reload
   systemctl restart kubelet
   for _ in $(seq 60); do
@@ -234,7 +236,7 @@ upgrade_control_plane() {
 upgrade_node() {
   staged=/opt/upgrade/$K8S_UPGRADE_VERSION
   install -m 0755 "$staged/kubeadm" "$staged/kubelet" "$staged/kubectl" /usr/bin/
-  kubeadm upgrade node
+  kubeadm upgrade node --ignore-preflight-errors=SystemVerification
   systemctl daemon-reload
   systemctl restart kubelet
   for _ in $(seq 60); do
@@ -272,8 +274,10 @@ nodes() {
 bench() {
   local targets=node
   [[ -e /etc/kubernetes/manifests/kube-apiserver.yaml ]] && targets=master,etcd,controlplane,policies,node
+  # The Kubernetes version comes from the kubelet, which every node has (a worker has no kubeconfig for kube-bench to ask).
+  version=$(kubelet --version | sed -E 's/^Kubernetes v([0-9]+\.[0-9]+).*/\1/')
   export KUBECONFIG=/root/.kube/config
-  kube-bench run --targets "$targets" --config-dir /etc/kube-bench/cfg --config /etc/kube-bench/cfg/config.yaml --json > "$scratch/bench.json" 2> "$scratch/bench.err" \
+  kube-bench run --version "$version" --targets "$targets" --config-dir /etc/kube-bench/cfg --config /etc/kube-bench/cfg/config.yaml --json > "$scratch/bench.json" 2> "$scratch/bench.err" \
     || { cat "$scratch/bench.err" >&2; fail 'kube-bench did not run'; }
   jq -e '.Totals and (.Controls | length > 0)' "$scratch/bench.json" > /dev/null || fail 'kube-bench wrote no results'
   jq -c --arg targets "$targets" '{targets: $targets, totals: .Totals}' "$scratch/bench.json"
