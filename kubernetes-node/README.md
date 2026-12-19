@@ -29,6 +29,8 @@ Pinned in [`versions.env`](versions.env), [`pins.sha256`](pins.sha256) and
 | CNI plugins | v1.10.0 | `/opt/cni/bin` |
 | Pod network | flannel v0.28.11, bundled manifest with the `host-gw` backend, pod CIDR `10.244.0.0/16` | `/opt/cni/manifests/kube-flannel.yml` |
 | Tools | jq, vim, curl, openssl, iptables, conntrack, socat, ip, ping, nc; kubectl completion and the `k` alias | |
+| CKS tools | kube-bench v0.17.0 (benchmarks in `/etc/kube-bench/cfg`), Trivy v0.77.0, Falco 0.45.2 with falcoctl, `/etc/falco` rules and the container plugin, gVisor release 20261130.0 (`runsc`, the containerd shim and its helpers), `apparmor_parser` and `aa-status` | `/usr/local/bin`, `/etc/kube-bench`, `/etc/falco`, `/usr/share/falco` |
+| Enforcing pod network | Cilium v1.20.5 (chart rendered at build time by Helm v3.22.1, which is not shipped): one operator, kube-proxy kept, no Hubble, no Envoy; the images are baked, the manifest is `/opt/cni/manifests/cilium.yaml` | `/opt/images/cilium`, `/opt/cni/manifests/cilium.yaml` |
 | Upgrade target | v1.36.7 kubeadm, kubelet, kubectl, with etcdctl and etcdutl v3.6.8 | `/opt/upgrade/v1.36.7/` (staged, not installed) |
 
 Every downloaded file is checked against `pins.sha256` and every container image is
@@ -54,8 +56,8 @@ kubeadm's lists, so a version bump that forgets an image fails CI.
 
 ### Size
 
-About 2.0 GB uncompressed: the image tarballs are 0.98 GB, the staged upgrade
-0.22 GB and the CNI plugins and manifest 0.13 GB. The first boot unpacks the images
+About 3.4 GB uncompressed: the image tarballs are 1.8 GB (of which Cilium's 0.82 GB), the CKS tools
+0.5 GB, the staged upgrade 0.22 GB and the CNI plugins and manifest 0.13 GB. The first boot unpacks the images
 into containerd, which takes another 1.8 GB of ephemeral storage in
 `/var/lib/containerd`; a session needs that headroom. Importing took 20 seconds on a
 plain Docker host (a measurement outside Sysbox, which has not been repeated under it).
@@ -90,12 +92,42 @@ has the learner follow the kubeadm procedure: copy the binaries from
 `kubeadm upgrade apply v1.36.7`, restart the kubelet. Its images are already in
 containerd. The staged directory is not on the `PATH` and not a lab.
 
-## The pod network does not enforce NetworkPolicy
+## The pod network and NetworkPolicy
 
 flannel connects the pods and masquerades their traffic, but it does not implement
-`NetworkPolicy`: a policy is accepted and then ignored. Labs that practice
-network policies need a CNI that enforces them (Calico or Cilium, with their own
-images, manifest and Sysbox qualification); that is not part of this image.
+`NetworkPolicy`: a policy is accepted and then ignored. The image therefore carries a
+second pod network, **Cilium**, which enforces it. Which one a Pod starts with is
+decided by whoever builds the Pod, before first boot, by the file `/etc/mls/cni`
+(`flannel`, the default when the file is missing or empty, or `cilium`);
+`mls-cluster-init` imports only the images of the chosen network, so the first boot
+does not load the 0.8 GB of the other. A different value fails the unit.
+
+Cilium here is the chart's default datapath with `kubeProxyReplacement=false` and
+Kubernetes IPAM (the pod CIDR kubeadm hands each node), so kube-proxy stays. Whether
+Cilium's agent runs, and enforces a policy, inside an unprivileged Sysbox Pod is **not
+qualified by this image**; that result is recorded on the real target by the
+guest-kernel qualification (epr-consulting/lab-images#53). Until it passes, flannel
+stays the default.
+
+## The CKS tools
+
+All of them are checksummed downloads of upstream releases (see Moving the versions),
+natively on both architectures, and none carries content:
+
+- **kube-bench** with the upstream benchmark definitions. It reads them from
+  `/etc/kube-bench/cfg`: `kube-bench run --config-dir /etc/kube-bench/cfg --config /etc/kube-bench/cfg/config.yaml`.
+- **Trivy** scans images, file systems and configuration and writes SBOMs (checked in the
+  contents test, offline). Its vulnerability database is not in the image: it changes daily
+  and cannot be pinned, and the lab network has none to download it from, so
+  vulnerability scans need a database that the lab provides.
+- **Falco** with the default rules and the container plugin. No kernel driver is built or
+  installed; Falco's modern eBPF probe is part of the binary, and whether the guest kernel
+  can load it is qualified in epr-consulting/lab-images#53.
+- **gVisor**: `runsc`, `containerd-shim-runsc-v1` and their helpers. containerd has the
+  `runsc` runtime registered; the learner creates the `RuntimeClass`.
+- **AppArmor tooling** (`apparmor_parser`, `aa-status`). The kernel decides whether a
+  profile can be loaded; containerd's `disable_apparmor = true` stays, as in the Pod there
+  is none (qualified in #53).
 
 ## Tests
 
