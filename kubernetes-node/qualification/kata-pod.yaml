@@ -1,0 +1,46 @@
+# The Pod the Kata column of results-template.md ran in (20 Dec 2026), on a k3s node
+# with kata-deploy 4.3.1 (RuntimeClass kata-qemu-runtime-rs, the pinned guest kernel
+# 6.18.56-mls-kata). Privileged is safe only because the RuntimeClass is a VM: root in
+# it is root of the guest, not of the node.
+#
+# It is not enough on its own. Three things have to be done inside the VM before
+# the CKS features work (see "Decisions that follow"): `mount --make-rshared /` (Cilium),
+# `mount -t securityfs securityfs /sys/kernel/security` and containerd's
+# `disable_apparmor = false` followed by a kubelet restart (AppArmor).
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: cni, namespace: qualify-kata}
+data: {flannel: flannel, cilium: cilium}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: kata-flannel, namespace: qualify-kata}   # kata-cilium: subPath cilium
+spec:
+  runtimeClassName: kata-qemu-runtime-rs
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  containers:
+    - name: node
+      image: ghcr.io/epr-consulting/lab-kubernetes-node@sha256:3bc1493ae081c075c629c35388a872f1a4118e4b6c8151755b487cf66e4cf412
+      imagePullPolicy: IfNotPresent
+      # systemd's cgroup for exec'd processes (Kata's agent puts them in /sys/fs/cgroup/init)
+      # and the /dev/kmsg the kubelet opens.
+      command: ["/bin/sh", "-c", "mkdir -p /sys/fs/cgroup/init; [ -e /dev/kmsg ] || mknod /dev/kmsg c 1 11; exec /sbin/init"]
+      securityContext: {privileged: true}
+      resources:
+        requests: {cpu: "4", memory: 8Gi}
+        limits: {cpu: "4", memory: 8Gi}
+      volumeMounts:
+        - {name: config, mountPath: /etc/mls/cni, subPath: flannel}
+        - {name: containerd, mountPath: /var/lib/containerd}
+        - {name: kubelet, mountPath: /var/lib/kubelet}
+        - {name: mls, mountPath: /var/lib/mls}
+        - {name: etcd, mountPath: /var/lib/etcd}
+  volumes:
+    - name: config
+      configMap: {name: cni}
+    # containerd's overlayfs cannot use the VM's virtio-fs root: memory-backed stores.
+    - {name: containerd, emptyDir: {medium: Memory}}
+    - {name: kubelet, emptyDir: {medium: Memory}}
+    - {name: mls, emptyDir: {medium: Memory}}
+    - {name: etcd, emptyDir: {medium: Memory}}
