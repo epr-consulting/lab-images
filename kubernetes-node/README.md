@@ -149,9 +149,11 @@ Kubernetes IPAM (the pod CIDR kubeadm hands each node), so kube-proxy stays. Whe
 Cilium's agent runs, and enforces a policy, inside an unprivileged Sysbox Pod was tried on
 Dev's Sysbox pool on 19 December 2026 (kernel 6.8.0-155): **it does not start**. Its
 `mount-bpf-fs` init container cannot mount bpffs in the Pod's user namespace (`mount:
-/sys/fs/bpf: permission denied`) and the node stays NotReady. So Cilium is baked in and
-selectable, but cannot be used on Sysbox as it is; flannel stays the default, and the
-Kata and AWS Intel targets are still to be tried (epr-consulting/lab-images#53).
+/sys/fs/bpf: permission denied`) and the node stays NotReady; the same happened on an AWS Intel Sysbox node
+(kernel 7.0, 20 December 2026). So Cilium is baked in and selectable, but cannot be used on Sysbox as it is;
+flannel stays the default. On a Kata VM (guest kernel 6.18.56-mls-kata) the agent starts and enforces a
+NetworkPolicy once the VM's root mount is made shared (`mount --make-rshared /`), see
+[`qualification/`](qualification/results-template.md) (epr-consulting/lab-images#53).
 
 ## The CKS tools
 
@@ -195,8 +197,11 @@ kubernetes-node-qualify run falco gvisor
 ```
 
 [`qualification/results-template.md`](qualification/results-template.md) is where the
-two real targets (the Kata guest kernel and the AWS Intel pool) are recorded; **every
-cell in it says `not run` until someone runs it there**. A check that cannot apply
+targets are recorded: the Kata guest kernel and the AWS Intel Sysbox pool (both run on
+20 December 2026 on a disposable c7i.2xlarge), and Dev's Sysbox pool. In short: Sysbox runs
+seccomp and Falco only; Kata, with three boot steps listed there, passes every check, including
+gVisor, AppArmor and Cilium. **A cell that says `not run` means nobody has run it on that target.**
+[`qualification/kata-pod.yaml`](qualification/kata-pod.yaml) is the Pod the Kata column ran in. A check that cannot apply
 says `SKIP` with the reason, for example `apparmor-pod` while the image's containerd has
 `disable_apparmor = true`. Connectivity under Cilium is not exercised, because the
 image bakes no image with a shell or a network tool (a lab provides its own).
