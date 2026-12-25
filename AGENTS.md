@@ -18,5 +18,5 @@ CI builds and smoke-tests each image on native AMD64 and ARM64; pull requests bu
 ## Team rules
 
 - **Branches.** Work on a branch cut from `origin/main` without upstream tracking: `git switch --no-track -c fix/short-name origin/main`. Never commit to `main`. When another agent or session may use the same checkout, use a `git worktree` instead of switching its branch.
-- **Pull requests.** Title `type(scope): summary` with `feat`, `fix`, `docs`, `test`, `chore`, `perf`, `security` or `refactor`. Labels: one `type:*`, one `priority:P0` to `P2`, one `track:*`. Squash-merge once CI is green. Cite another repository's issue as `epr-consulting/<repo>#<n>`.
+- **Pull requests.** Title `type(scope): summary` with `feat`, `fix`, `docs`, `test`, `chore`, `perf`, `security` or `refactor`. Labels: one `type:*`, one `priority:P0` to `P2`, one `track:*`. Don't merge your own PR: the owner or product owner squash-merges once CI is green (for now). Cite another repository's issue as `epr-consulting/<repo>#<n>`.
 - **Decisions.** Spending, accounts and scope questions belong to the owner or the product owner: put the options and your recommendation on the issue and ask there. Don't decide them yourself.
