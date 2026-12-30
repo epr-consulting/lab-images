@@ -9,7 +9,7 @@
 #
 # Ubuntu 24.04.5 LTS, the build of 2026-10-24, pinned by multi-architecture
 # digest: the same as lab-linux.
-FROM ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 AS fetch
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS fetch
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl skopeo bzip2 \
     && rm -rf /var/lib/apt/lists/*
@@ -25,7 +25,7 @@ FROM fetch AS images
 ARG TARGETARCH
 RUN ./download.sh images /out
 
-FROM ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
 # What a node needs beyond systemd: the commands kubeadm's preflight checks and
 # kube-proxy call (iptables, conntrack, socat, ebtables, ethtool), the tools a
